@@ -71,6 +71,14 @@ const FRIEND_SCAN_TTL_MS = 3 * 60 * 1000;
 const FRIEND_SCAN_DEFAULT_LIMIT = 60;
 const FRIEND_SCAN_MAX_LIMIT = 200;
 const FRIEND_SCAN_CONCURRENCY = 4;
+const FRIEND_SCAN_BLOCKED_LIMIT = 3;
+const FRIEND_SCAN_BATCH_DELAY_MS = 350;
+
+function isShopLookupBlocked(error: any): boolean {
+    const code = String(error?.code || '');
+    const message = String(error?.errorMessage || error?.message || '');
+    return code === '1034184' || /\bcode=1034184\b/.test(message);
+}
 
 /**
  * 兑换目录（cmd 97）只下发序号与价格，商品由客户端静态配置按序号映射。
@@ -668,13 +676,18 @@ function createYishuHuanfuActivityService(deps: any) {
         const shops: any[] = [];
         let failed = 0;
         let failureMessage = '';
+        let blocked = 0;
+        let scanned = 0;
         for (let start = 0; start < slice.length; start += FRIEND_SCAN_CONCURRENCY) {
+            if (start) await new Promise(resolve => setTimeout(resolve, FRIEND_SCAN_BATCH_DELAY_MS));
             const batch = slice.slice(start, start + FRIEND_SCAN_CONCURRENCY);
             const settled = await Promise.allSettled(batch.map(entry => fetchShopQuote(entry.gid, tickets)));
+            scanned += batch.length;
             settled.forEach((result, index) => {
                 const entry = batch[index];
                 if (result.status === 'rejected') {
                     failed += 1;
+                    if (isShopLookupBlocked(result.reason)) blocked += 1;
                     if (!failureMessage) failureMessage = result.reason?.message || '铺子行情查询失败';
                     return;
                 }
@@ -697,6 +710,10 @@ function createYishuHuanfuActivityService(deps: any) {
                     unlimited: result.value.own === true,
                 });
             });
+            if (blocked >= FRIEND_SCAN_BLOCKED_LIMIT) {
+                failureMessage = '服务端多次拒绝本账号的铺子查询，已暂停本轮比价；票据仍保留，请稍后重试';
+                break;
+            }
         }
 
         // 按游戏界面显示的成交价（基础价 + 加成）排序，而不是只比基础价。
@@ -711,14 +728,15 @@ function createYishuHuanfuActivityService(deps: any) {
             shops,
             best: shops[0] || null,
             ownShop: shops.find(entry => entry.own) || null,
-            scanned: slice.length,
+            scanned,
             failed,
+            blocked,
             // 候选池只包含当前账号持有当天票据的铺子。
             friendCount: targets.length - (own ? 1 : 0),
             panelFriendCount: panelCount,
             candidateCount: targets.length - (own ? 1 : 0),
             // 候选池超过本轮上限时按轮换窗口扫，这里告诉界面还有多少没轮到。
-            pendingCount: Math.max(0, targets.length - (own ? 1 : 0) - slice.filter(entry => !entry.own).length),
+            pendingCount: Math.max(0, targets.length - (own ? 1 : 0) - slice.slice(0, scanned).filter(entry => !entry.own).length),
             limit,
             friendListError,
             message: shops.length === 0

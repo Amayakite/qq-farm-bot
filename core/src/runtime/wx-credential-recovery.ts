@@ -59,7 +59,7 @@ function createWxCredentialRecovery(deps: any) {
         if (recovery) scheduledRecoveries.add(id);
         onStateChanged?.(id);
     }
-    async function renew(account: any) {
+    async function renew(account: any, allowBufferFallback = false) {
         if (closed || !sameIdentity(account, accountFor(String(account.id))) || !eligible(accountFor(String(account.id)))) {
             throw new Error('账号已停止或不可用');
         }
@@ -75,11 +75,19 @@ function createWxCredentialRecovery(deps: any) {
             if (!saved) throw new Error('微信授权已删除');
             revision = saved.revision;
         };
-        const fresh = await wxLogin.refreshCredentials(saved, (next: any) => {
-            persist(next);
-            // Finish saving a rotated token before shutdown; do not start the next request.
-            if (closed) throw new Error('服务正在关闭');
-        });
+        let rotated = false;
+        let fresh: any;
+        try {
+            fresh = await wxLogin.refreshCredentials(saved, (next: any) => {
+                persist(next);
+                rotated = true;
+                // Finish saving a rotated token before shutdown; do not start the next request.
+                if (closed) throw new Error('服务正在关闭');
+            });
+        } catch (error: any) {
+            if (!closed && allowBufferFallback && rotated && error?.wxLoginBufferFailed && saved.loginBuffer) return saved;
+            throw error;
+        }
         persist(fresh);
         return saved;
     }
@@ -87,7 +95,7 @@ function createWxCredentialRecovery(deps: any) {
         const account = accountFor(id);
         if (closed || !eligible(account) || isRunning(id) || (account.code && !account.codeConsumed)) return false;
         const originalCode = account.code;
-        const saved = await renew(account);
+        const saved = await renew(account, true);
         const session = { cookies: new Map(), uuid: '', loginBuffer: saved.loginBuffer };
         const code = await wxLogin.issueCode(session, TARGET_APP_ID);
         const current = accountFor(id);

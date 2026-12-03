@@ -82,6 +82,22 @@ const DEFAULT_CATALOG = [
     { index: '10', price: '7000', status: '2', limit: '50' },
 ];
 
+test('repeated shop-query rejection stops the current scan and preserves tickets', async () => {
+    const savedAt = Date.now();
+    const tickets = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [String(900001 + i), {
+        ticket: '12345678-1234-1234-1234-123456789abc', updatedAt: savedAt,
+    }]));
+    const harness = createHarness({
+        getShopTickets: () => tickets,
+        operateThrows: cmd => cmd === 92 ? Object.assign(new Error('code=1034184'), { code: 1034184 }) : null,
+    });
+    const result = await harness.service.scanYishuHuanfuFriendShops({ force: true });
+    assert.equal(result.scanned, 4);
+    assert.equal(result.blocked, 4);
+    assert.equal(Object.keys(tickets).length, 12);
+    assert.match(result.errorMessage, /暂停本轮比价/);
+});
+
 // cmd 92 的回包：base_price 是基础收购价、bonus_price 是分享暴击加成、quota 是剩余接收额度，
 // can_sell 是这个铺子当前收不收薯（字段 2）。entry.canSell 传 null 表示回包不带该字段。
 function shopQuotePayload(gid, entry) {

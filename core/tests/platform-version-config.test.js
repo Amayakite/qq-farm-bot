@@ -117,7 +117,7 @@ test('parallel QQ and WeChat workers select their own protocol, App ID and WASM'
         `, { eval: true, workerData: { root: path.resolve(__dirname, '../dist'), platform } });
         worker.once('message', resolve);
         worker.once('error', reject);
-        worker.once('exit', code => { if (code) reject(new Error(`Worker failed: ${  code}`)); });
+        worker.once('exit', code => { if (code) reject(new Error('Worker failed: ' + code)); });
     })));
     for (const item of result) {
         assert.equal(item.version, `1.15.0.2_${item.platform}`);
@@ -130,8 +130,13 @@ test('parallel QQ and WeChat workers select their own protocol, App ID and WASM'
     assert.equal(result[1].host.appId, 'wx5306c5978fdb76e4');
     assert.equal(result[1].host.deviceText, undefined);
     assert.equal(result[1].host.userDataPath, undefined);
+    // 2026-12-01 起 QQ 与微信各自下发独立构建：文件不同，哈希与版本号也不同。
+    // 断言钉死两端各自的构建，避免以后误把某一端换成另一端的 wasm。
     assert.notEqual(result[0].build.file, result[1].build.file);
-    assert.notEqual(result[0].build.sha256, result[1].build.sha256);
+    assert.equal(result[0].build.version, 'v3.9.0.1796042371');
+    assert.equal(result[1].build.version, 'v3.9.0.1796041765');
+    assert.equal(result[0].build.sha256, '01a47de91567f97c7e6b9e3477c73efa86915df40121ba9e5f39e813ce39c984');
+    assert.equal(result[1].build.sha256, 'a7bedecd9690d9e4b83a990976d462dd3be3e7312729ba7987942106c69527eb');
 });
 
 test('saving or resetting connection settings never restarts live QQ or WeChat accounts', () => {
@@ -142,12 +147,7 @@ test('saving or resetting connection settings never restarts live QQ or WeChat a
         const { mountAccountRoutes } = load('controllers/admin/account-routes.js', { '../../models/store': h.store });
         let broadcasts = 0;
         const ownerAuth = { user: { id: 'owner', role: 'owner' } };
-        mountAccountRoutes({
-            get: (route, ...handlers) => routes.set(route, handlers.at(-1)),
-            post: (route, ...handlers) => routes.set(route, handlers.at(-1)),
-            delete() {},
-            put() {},
-        }, { provider: {
+        mountAccountRoutes({ get() {}, post: (route, ...handlers) => routes.set(route, handlers.at(-1)), delete() {}, put() {} }, { provider: {
             getAccounts: () => ({ accounts: [{ id: 'qq' }, { id: 'wx' }] }),
             isAccountRunning: () => true,
             restartAccount: () => assert.fail('Must not replay a used Code or disconnect another platform'),

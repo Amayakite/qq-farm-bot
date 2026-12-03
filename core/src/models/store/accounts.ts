@@ -193,6 +193,14 @@ function deleteAccount(id: unknown): AccountsData {
     saveAccounts(data);
     if (removed?.platform === 'wx') require('../wx-credentials').removeWxCredentials(removed);
     if (removed) require('../yishu-tickets').removeAccountTickets(removed);
+    if (removed) {
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const { createHash } = require('node:crypto');
+        const { getDataDir } = require('../../config/runtime-paths');
+        const key = createHash('sha256').update(String(removed.id)).digest('hex');
+        fs.rmSync(path.join(getDataDir(), 'illustrated-automation', `${key}.json`), { force: true });
+    }
     return data;
 }
 

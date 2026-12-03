@@ -112,3 +112,16 @@ test('shutdown waits for an in-flight rotated token to be saved', async t => {
     assert.equal(credentials.readWxCredentials(f.get()).refreshToken, 'shutdown-rotated');
     assert.equal(f.starts(), 0);
 });
+
+test('a temporary login-buffer failure can recover with the saved buffer after token rotation', async t => {
+    const f = fixture(t, {
+        async refreshCredentials(old, onRotated) {
+            onRotated({ ...old, refreshToken: 'rotated' });
+            throw Object.assign(new Error('temporary buffer failure'), { wxLoginBufferFailed: true });
+        },
+        async issueCode(session) { assert.equal(session.loginBuffer, 'old-buffer'); return 'new-code'; },
+    });
+    assert.equal(await f.recovery.recoverNow('1'), true);
+    assert.equal(credentials.readWxCredentials(f.get()).refreshToken, 'rotated');
+    assert.equal(f.starts(), 1);
+});

@@ -285,10 +285,16 @@ export class WxLoginService {
         onRotated(next);
         const cookies = new Map([['openid', credentials.openid], ['accesstoken', accessToken], ['refreshtoken', refreshToken]]);
         const bufferBody = JSON.stringify({ extInfo: { listS: { unionid: { value: [credentials.openid] }, user_id: { value: [credentials.openid] }, access_token: { value: [accessToken] } }, listI: { user_type: { value: [0] } } } });
-        const response = await signedPost(LOGIN_BUFFER_URL, bufferBody, cookies);
-        const loginBuffer = response?.ext_info?.list_s?.login_buffer?.value?.[0] || response?.extInfo?.listS?.loginBuffer?.value?.[0];
-        if (typeof loginBuffer !== 'string' || !loginBuffer) throw new Error('微信授权服务未返回登录凭据');
-        return { ...next, loginBuffer };
+        try {
+            const response = await signedPost(LOGIN_BUFFER_URL, bufferBody, cookies);
+            const loginBuffer = response?.ext_info?.list_s?.login_buffer?.value?.[0] || response?.extInfo?.listS?.loginBuffer?.value?.[0];
+            if (typeof loginBuffer !== 'string' || !loginBuffer) throw new Error('微信授权服务未返回登录凭据');
+            return { ...next, loginBuffer };
+        } catch (error: any) {
+            // The new refresh token is already stored. Distinguish this stage from
+            // an invalid refresh token so recovery can try the previous buffer.
+            throw Object.assign(error instanceof Error ? error : new Error('微信登录凭据获取失败'), { wxLoginBufferFailed: true });
+        }
     }
 
     destroy(session: WxLoginSession): void {
