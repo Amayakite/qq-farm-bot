@@ -101,6 +101,15 @@ const ACTIVITY_ERROR_MESSAGES: Record<string, string> = {
 function activityErrorResponse(error: any): { code: string; message: string } {
     const rawMessage = String(error?.message || error || '活动操作失败');
     const protocolCode = String(error?.code || rawMessage.match(/\bcode=(\d+)\b/)?.[1] || '');
+    if (protocolCode.startsWith('TRAVEL_')) {
+        const reason = rawMessage.match(/\bcode=(\d+)\b/)?.[1];
+        if (reason === '1000019') return { code: protocolCode, message: '旅行所需的道具或余额不足' };
+        if (reason === '1000032') return { code: protocolCode, message: '旅行服务繁忙，请稍后刷新' };
+        if (reason === '1049013' || reason === '1049003' || protocolCode === 'TRAVEL_SETTLE_PENDING')
+            return { code: protocolCode, message: '请刷新旅行状态，确认上一趟游历结算已领取' };
+        if (protocolCode === 'TRAVEL_INPUT_INVALID') return { code: protocolCode, message: '请核对旅行道具、数量和同游信息' };
+        return { code: protocolCode, message: '暂时无法完成旅行操作，请刷新核对进度' };
+    }
     const friendlyMessage = ACTIVITY_ERROR_MESSAGES[protocolCode];
     if (friendlyMessage) return { code: protocolCode, message: friendlyMessage };
 

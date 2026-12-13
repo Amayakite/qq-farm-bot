@@ -3,6 +3,7 @@ import type { ActivityDirectoryItemDto } from '@/stores/activity-center'
 import { NButton } from 'naive-ui/es/button'
 import { storeToRefs } from 'pinia'
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import api from '@/api'
 import { activityHasGameplay } from '@/components/activity/gameplays'
 import { useAccountStore } from '@/stores/account'
@@ -16,6 +17,7 @@ const emit = defineEmits<{
   open: [activity: ActivityDirectoryItemDto]
 }>()
 
+const router = useRouter()
 const accountStore = useAccountStore()
 const activityStore = useActivityCenterStore()
 const { currentAccountId } = storeToRefs(accountStore)
@@ -126,6 +128,14 @@ const displayActivities = computed<ActivityDirectoryItemDto[]>(() => {
       gameplayKey: 'yishuhuanfu',
       gameplayTargets: ['yishuhuanfu'],
       detailTarget: 'yishuhuanfu',
+    })
+  }
+
+  if (props.space === 'farm' && accountDataLoaded.value && !entries.some(isTravelPass) && serverNow.value >= 1796954400 && serverNow.value < 1799510399) {
+    entries.push({
+      id: '2026122501', activityIds: ['2026122501'], name: '川蜀纪行',
+      startTime: 1796954400, endTime: 1799510399,
+      gameplayKey: null, gameplayTargets: [], detailTarget: null,
     })
   }
 
@@ -313,8 +323,11 @@ function standingPeriod(activity: ActivityDirectoryItemDto) {
     return '长期开放'
   return formatActivityPeriod(activity)
 }
+function isTravelPass(activity: ActivityDirectoryItemDto) {
+  return activity.activityIds.some(id => id === '2026122501' || id === '2026122500')
+}
 function activityCanOpen(activity: ActivityDirectoryItemDto) {
-  return activityHasGameplay(activity) && activityStatus(activity) === 'active'
+  return (isTravelPass(activity) || activityHasGameplay(activity)) && activityStatus(activity) === 'active'
 }
 function formatActivityPeriod(activity: ActivityDirectoryItemDto) {
   const startTime = validActivityTime(activity.startTime)
@@ -330,7 +343,11 @@ function formatActivityPeriod(activity: ActivityDirectoryItemDto) {
   return '活动时间待定'
 }
 function openActivity(activity: ActivityDirectoryItemDto) {
-  if (activityCanOpen(activity))
+  if (!activityCanOpen(activity))
+    return
+  if (isTravelPass(activity))
+    void router.push({ name: 'pet-travel', query: { tab: 'pass' } })
+  else
     emit('open', activity)
 }
 </script>

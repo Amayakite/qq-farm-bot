@@ -2180,6 +2180,8 @@ onBeforeUnmount(() => {
           <AutomationSettingsForm
             v-else
             v-model="localAutomationSettings"
+            :key="currentAccountId"
+            :account-id="currentAccountId"
             :saving="automationSaving"
             :in-ranch="inRanch"
             :fertilizer-land-type-options="fertilizerLandTypeOptions"

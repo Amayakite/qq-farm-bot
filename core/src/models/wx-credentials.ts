@@ -11,6 +11,9 @@ interface WxCredentials {
     loginBuffer: string;
     refreshToken: string;
     accessToken: string;
+    provider?: 'appstore' | 'gameassist' | 'ldplayer';
+    providerData?: Record<string, any>;
+    hostAppId?: string;
 }
 
 function identity(account: any): string {
@@ -68,7 +71,10 @@ function saveWxCredentials(account: any, value: WxCredentials, expectedRevision?
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', keyFor(account, true), iv);
     cipher.setAAD(Buffer.from(identity(account)));
-    const payload = JSON.stringify({ openid: value.openid, loginBuffer: value.loginBuffer, refreshToken: value.refreshToken, accessToken: value.accessToken });
+    if (value.provider && !['appstore', 'gameassist'].includes(value.provider)) throw new Error('微信续期渠道无效');
+    const payload = JSON.stringify({ openid: value.openid, loginBuffer: value.loginBuffer, refreshToken: value.refreshToken, accessToken: value.accessToken,
+        provider: value.provider || 'appstore', providerData: value.providerData, hostAppId: value.hostAppId });
+    if (payload.length > 262144) throw new Error('微信凭据过大');
     const data = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
     fs.mkdirSync(p.dir, { recursive: true, mode: 0o700 });
     writeJsonFileAtomic(p.file, { version: 1, revision: crypto.randomUUID(), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') }, 0, 0o600);

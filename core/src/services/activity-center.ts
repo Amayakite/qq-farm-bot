@@ -20,6 +20,7 @@ const { createQixiActivityService } = require('./activity-center/qixi');
 const { createQingMeiActivityService } = require('./activity-center/qingmei');
 const { createPetDiaryService } = require('./activity-center/pet-diary');
 const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
+const { createTravelService } = require('./activity-center/travel');
 const {
     createEmptyCharityRedFlowerState,
     loadCharityRedFlowerState,
@@ -568,7 +569,41 @@ function serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
     return result;
 }
 
+const travelService = createTravelService({
+    types,
+    sendMsgAsync,
+    getBag,
+    getBagItems,
+    getServerTimeSec,
+    int64String,
+    int64Number,
+    itemDto,
+    businessError,
+    serializeMutation,
+});
+
 module.exports = {
+    getTravelActivity: travelService.getTravelActivity,
+    getTravelTrip: travelService.getTravelTrip,
+    getTravelAutomationState: travelService.getTravelAutomationState,
+    getTravelMemory: travelService.getTravelMemory,
+    getTravelInvites: travelService.getTravelInvites,
+    placeTravelItem: travelService.placeTravelItem,
+    sendTravelInvite: travelService.sendTravelInvite,
+    claimTravelInitialItem: travelService.claimTravelInitialItem,
+    claimTravelLetter: travelService.claimTravelLetter,
+    claimTravelSettle: travelService.claimTravelSettle,
+    /** 行囊食物购买（TravelService.BuyGoods） */
+    buyTravelFood: travelService.buyTravelFood,
+    /** 明信片：碎片解锁 + 好友持卡查询（CardBookService） */
+    unlockTravelCard: travelService.unlockTravelCard,
+    getTravelCardHolders: travelService.getTravelCardHolders,
+    withdrawTravelDog: travelService.withdrawTravelDog,
+    deployTravelDog: travelService.deployTravelDog,
+    getTravelMap: travelService.getTravelMap,
+    getTravelDiaries: travelService.getTravelDiaries,
+    getTravelPass: travelService.getTravelPass,
+    claimTravelPass: travelService.claimTravelPass,
     getPetDiary: petDiaryService.getPetDiary,
     operatePetDiary: petDiaryService.operatePetDiary,
     getPetDiaryRecords: petDiaryService.getPetDiaryRecords,

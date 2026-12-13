@@ -23,6 +23,10 @@ const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/s
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
 const { startYishuTimer } = require('../services/yishuhuanfu-auto');
+const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
+const SOLAR_CALENDAR_CHECK_PHASE_MS = 19 * 60 * 1000;
+const { startCloseFriendTimer } = require('../services/close-friend-auto');
+const { startTravelTimer } = require('../services/travel-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats } = require('../services/stats');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
@@ -528,6 +532,9 @@ function startBusinessLoops(): void {
     startDailyRoutineTimer(false);
     startMysteryShopTimer();
     startYishuTimer(workerScheduler, () => loginReady);
+    startSolarCalendarTimer();
+    startTravelTimer(workerScheduler, () => loginReady);
+    startCloseFriendTimer(workerScheduler, () => loginReady);
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -554,6 +561,50 @@ function startMysteryShopTimer(): void {
     workerScheduler.setIntervalTask('mystery_shop_interval', AUTO_BUY_CHECK_INTERVAL_MS, () => {
         runExclusiveAutomationTask('mystery_shop', runMysteryShopTick).catch(() => null);
     });
+}
+
+let solarCalendarAutomation: any = null;
+
+async function runSolarCalendarTick(): Promise<void> {
+    if (!loginReady) return;
+    const automation = getAutomation() || {};
+    if (!isSolarCalendarAutomationEnabled(automation)) return;
+    if (!solarCalendarAutomation) {
+        const { getSolarCalendar, operateSolarCalendar } = require('../services/solar-calendar');
+        const { getServerTimeSec } = require('../utils/utils');
+        solarCalendarAutomation = createSolarCalendarAutomation({
+            getSolarCalendar,
+            operateSolarCalendar,
+            getServerTimeSec,
+            log,
+        });
+    }
+    try {
+        await solarCalendarAutomation.runSolarCalendarAutomation({
+            claimEvents: automation.solar_calendar_claim_events === true,
+            claimSeasons: automation.solar_calendar_claim_seasons === true,
+            answerQuiz: automation.solar_calendar_answer_quiz === true,
+        });
+    } catch (e: any) {
+        log('活动', `节令日历自动任务失败: ${e.message}`, { module: 'activity', event: '节令日历自动', result: 'error' });
+    }
+}
+
+function stopSolarCalendarTimer(): void {
+    workerScheduler.clear('solar_calendar_initial');
+    workerScheduler.clear('solar_calendar_interval');
+}
+
+function startSolarCalendarTimer(): void {
+    stopSolarCalendarTimer();
+    if (!loginReady || !isSolarCalendarAutomationEnabled(getAutomation())) return;
+    // 150s 而不是和奶茶一样的 90s：两个首跑同秒会一起抢锁，把登录后第一次读取挤成一波突发。
+    workerScheduler.setTimeoutTask('solar_calendar_initial', 150000, () => {
+        runExclusiveAutomationTask('solar_calendar', runSolarCalendarTick).catch(() => null);
+    });
+    workerScheduler.setIntervalTask('solar_calendar_interval', SOLAR_CALENDAR_CHECK_INTERVAL_MS, () => {
+        runExclusiveAutomationTask('solar_calendar', runSolarCalendarTick).catch(() => null);
+    }, { phaseMs: SOLAR_CALENDAR_CHECK_PHASE_MS });
 }
 
 function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
@@ -626,6 +677,9 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
 
             startMysteryShopTimer();
             startYishuTimer(workerScheduler, () => loginReady);
+            startSolarCalendarTimer();
+            startTravelTimer(workerScheduler, () => loginReady);
+            startCloseFriendTimer(workerScheduler, () => loginReady);
         }
     }
 
@@ -929,6 +983,14 @@ function onKickout(payload: any): void {
     setTimeout(exitWorker, 300, 0);
 }
 
+// Only requests that do not switch scenes or mutate game state can bypass the
+// automation lock. Bound concurrency per account and retain gateway throttling.
+const PARALLEL_PANEL_READS = new Set(['getSchedulers', 'getSeeds', 'getBag', 'getDiamondBalance', 'getPetInfo',
+    'getIllustratedSnapshot', 'getCollectionsSnapshot', 'getSolarCalendar', 'getTravelTrip', 'getTravelMemory',
+    'getTravelInvites', 'getTravelMap', 'getTravelDiaries', 'getTravelPass', 'getTravelCardHolders']);
+// The module is loaded per account worker. Mutations and scene changes still use the exclusive lock.
+const { runPanelRead } = require('../services/panel-reads');
+
 // 处理来自 Admin 面板的直接调用请求 (如: 购买种子、开关设置等)
 async function handleApiCall(msg: any): Promise<void> {
     const { id, method, args } = msg;
@@ -943,7 +1005,7 @@ async function handleApiCall(msg: any): Promise<void> {
             if (!isRunning || shutdownStarted || !loginReady) {
                 throw new Error('账号未连接');
             }
-            await runExclusiveAutomationTask(`api:${method}`, async () => {
+            const dispatch = async () => {
                 if (!loginReady || shutdownStarted) throw new Error('账号未连接');
                 switch (method) {
                 case 'getRanchState':
@@ -1213,6 +1275,62 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'settleQingMeiBrew':
                     result = await require('../services/activity-center').settleQingMeiBrew();
                     break;
+                case 'getTravelActivity':
+                    result = await require('../services/activity-center').getTravelActivity();
+                    break;
+                case 'getTravelTrip':
+                    result = await require('../services/activity-center').getTravelTrip();
+                    break;
+                case 'getTravelMemory':
+                    result = await require('../services/activity-center').getTravelMemory();
+                    break;
+                case 'getTravelInvites':
+                    result = await require('../services/activity-center').getTravelInvites();
+                    break;
+                case 'getTravelMap':
+                    result = await require('../services/activity-center').getTravelMap();
+                    break;
+                case 'getTravelDiaries':
+                    result = await require('../services/activity-center').getTravelDiaries();
+                    break;
+                case 'getTravelPass':
+                    result = await require('../services/activity-center').getTravelPass();
+                    break;
+                case 'claimTravelPass':
+                    result = await require('../services/activity-center').claimTravelPass();
+                    break;
+                case 'placeTravelItem':
+                    result = await require('../services/activity-center').placeTravelItem(undefined, args[0]);
+                    break;
+                case 'sendTravelInvite':
+                    result = await require('../services/activity-center').sendTravelInvite(undefined, args[0]);
+                    break;
+                case 'claimTravelInitialItem':
+                    result = await require('../services/activity-center').claimTravelInitialItem();
+                    break;
+                case 'claimTravelLetter':
+                    result = await require('../services/activity-center').claimTravelLetter();
+                    break;
+                case 'claimTravelSettle':
+                    result = await require('../services/activity-center').claimTravelSettle();
+                    break;
+                case 'buyTravelFood':
+                    result = await require('../services/activity-center').buyTravelFood(undefined, args[0], args[1]);
+                    break;
+                case 'withdrawTravelDog':
+                    result = await require('../services/activity-center').withdrawTravelDog();
+                    break;
+                case 'deployTravelDog':
+                    // 服务层签名是 (accountId, dogId)，accountId 由 worker 持有，
+                    // 这里必须显式占位，否则 dogId 会被塞进 accountId 槽变成 undefined。
+                    result = await require('../services/activity-center').deployTravelDog(undefined, args[0]);
+                    break;
+                case 'unlockTravelCard':
+                    result = await require('../services/activity-center').unlockTravelCard(undefined, args[0]);
+                    break;
+                case 'getTravelCardHolders':
+                    result = await require('../services/activity-center').getTravelCardHolders(args[0]);
+                    break;
                 case 'claimQixiBridgeRewards':
                     result = await require('../services/activity-center').claimQixiBridgeRewards();
                     break;
@@ -1327,7 +1445,13 @@ async function handleApiCall(msg: any): Promise<void> {
                 default:
                     error = 'Unknown method';
                 }
-            });
+            };
+            if (PARALLEL_PANEL_READS.has(method)) {
+                result = await runPanelRead(JSON.stringify([method, args]), async () => {
+                    await dispatch();
+                    return result;
+                });
+            } else await runExclusiveAutomationTask(`api:${method}`, dispatch);
         }
     } catch (e: any) {
         error = {

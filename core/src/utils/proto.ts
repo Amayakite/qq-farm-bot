@@ -61,6 +61,9 @@ async function loadProto(): Promise<void> {
         getResourcePath('proto', 'miscpb.proto'),
         getResourcePath('proto', 'achievepb.proto'),
         getResourcePath('proto', 'giftcode.proto'),
+        getResourcePath('proto', 'cardbookpb.proto'),
+        getResourcePath('proto', 'travelpb.proto'),
+        getResourcePath('proto', 'closefriendpb.proto'),
     ], { keepCase: true });
 
     // 网关
@@ -76,6 +79,44 @@ async function loadProto(): Promise<void> {
     types.MilkTeaOperateReply = root.lookupType('gamepb.activitypb.MilkTeaOperateReply');
     types.MilkTeaGetGroupReply = root.lookupType('gamepb.activitypb.MilkTeaGetGroupReply');
     types.MilkTeaOperateRequest = root.lookupType('gamepb.activitypb.MilkTeaOperateRequest');
+    // 宠物旅行（字段号由抓包反解，见 docs/travel-protocols.md）
+    for (const name of [
+        'TravelData',
+        'GetTravelInfoReply',
+        'GetTravelRedDotReply',
+        'ClaimInitialItemReply',
+        'GetMapRequest',
+        'GetMapReply',
+        'GetDiariesRequest',
+        'GetDiariesReply',
+        'ListSentInvitesReply',
+        'ListReceivedInvitesReply',
+        'TravelReceivedInvite',
+        'PlaceItemRequest',
+        'PlaceItemReply',
+        'SendInviteRequest',
+        'SendInviteReply',
+        'GrowthFundOperateRequest',
+        'ClaimLetterRequest',
+        'ClaimLetterReply',
+        'ClaimSettleRequest',
+        'ClaimSettleReply',
+    ]) {
+        types[`Travel${name}`] = root.lookupType(`gamepb.travelpb.${name}`);
+    }
+    // 明信片卡册（CardBookService）：字段号见 cardbookpb.proto 顶部抓包记录
+    for (const name of [
+        'GetCardBookRequest',
+        'GetCardBookReply',
+        'GetDailyQuotaRequest',
+        'GetDailyQuotaReply',
+        'GetFriendCardCountsRequest',
+        'GetFriendCardCountsReply',
+        'UnlockCardByFragmentRequest',
+        'UnlockCardByFragmentReply',
+    ]) {
+        types[`CardBook${name}`] = root.lookupType(`gamepb.cardbookpb.${name}`);
+    }
     types.PlayerLoginRequest = root.lookupType('gamepb.userpb.PlayerLoginRequest');
     types.PlayerLoginReply = root.lookupType('gamepb.userpb.PlayerLoginReply');
     types.PlayerSceneLoginRequest = root.lookupType('gamepb.globalscenepb.PlayerSceneLoginRequest');
@@ -159,6 +200,13 @@ async function loadProto(): Promise<void> {
     types.ShopInfoReply = root.lookupType('gamepb.shoppb.ShopInfoReply');
     types.BuyGoodsRequest = root.lookupType('gamepb.shoppb.BuyGoodsRequest');
     types.BuyGoodsReply = root.lookupType('gamepb.shoppb.BuyGoodsReply');
+    for (const name of [
+        'CheckIntimacyWeeklyLimitRequest', 'CheckIntimacyWeeklyLimitReply',
+        'GetCloseFriendInteractionsRequest', 'GetCloseFriendInteractionsReply',
+        'ClaimCloseFriendRewardRequest', 'ClaimCloseFriendRewardReply',
+    ]) {
+        types[name] = root.lookupType('gamepb.closefriendpb.' + name);
+    }
     types.GetMonthCardInfosRequest = root.lookupType('gamepb.mallpb.GetMonthCardInfosRequest');
     types.GetMonthCardInfosReply = root.lookupType('gamepb.mallpb.GetMonthCardInfosReply');
     types.ClaimMonthCardRewardRequest = root.lookupType('gamepb.mallpb.ClaimMonthCardRewardRequest');

@@ -82,6 +82,14 @@ export const menuRoutes: MenuItem[] = [
     meta: { group: 'game' },
   },
   {
+    path: 'pet-travel',
+    name: 'pet-travel',
+    label: '宠物旅行',
+    icon: 'i-carbon-earth',
+    component: () => import('@/views/TravelPage.vue'),
+    meta: { group: 'game' },
+  },
+  {
     path: 'friends',
     name: 'friends',
     label: '好友',

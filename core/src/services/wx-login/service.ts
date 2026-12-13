@@ -1,7 +1,21 @@
 import crypto from 'node:crypto';
 import { getNativeWxLoginCode } from './native-protocol';
+import { CookieJar } from './channels/http';
+import { getChannel, isChannelAvailable } from './channels/registry';
+import type { ChannelCredential, ChannelId, ScanChannel } from './channels/types';
+import { ChannelExchangeError } from './channels/types';
 
-const QR_CONNECT_URL = 'https://open.weixin.qq.com/connect/qrconnect';
+export function describeChannelError(channel: ScanChannel, error: unknown): string {
+    // Never expose upstream response text, URLs, OAuth codes or cookies to clients.
+    if (error instanceof ChannelExchangeError) {
+        if (error.stage === 'guid_register') return channel.label + ' guid 激活未收到网关应答，请重试或切换渠道';
+        if (error.stage === 'oauth_callback' && /state is invalid/i.test(error.message)) return channel.label + '状态校验失败，请重新打开二维码';
+        if (/HTTP 403/.test(error.message)) return channel.label + '暂时拒绝授权，请切换扫码渠道';
+        if (error.stage === 'login_buffer') return channel.label + '未能获取登录授权，请重新扫码';
+    }
+    return channel.label + '扫码服务暂不可用，请稍后重试或切换渠道';
+}
+
 const QR_IMAGE_BASE = 'https://open.weixin.qq.com/connect/qrcode/';
 const QR_POLL_URL = 'https://long.open.weixin.qq.com/connect/l/qrconnect';
 const CALLBACK_URL = 'https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth';
@@ -23,6 +37,11 @@ export interface WxLoginSession {
     loginBuffer?: string;
     refreshToken?: string;
     accessToken?: string;
+    channel?: ChannelId;
+    state?: string;
+    jar?: CookieJar;
+    providerData?: Record<string, any>;
+    hostAppId?: string;
 }
 
 export interface WxCredentials {
@@ -30,6 +49,9 @@ export interface WxCredentials {
     loginBuffer: string;
     refreshToken: string;
     accessToken: string;
+    provider?: ChannelId;
+    providerData?: Record<string, any>;
+    hostAppId?: string;
 }
 
 interface HttpResult {
@@ -74,7 +96,9 @@ async function request(url: string, cookies: Map<string, string>, init: RequestI
             if (response.status < 300 || response.status >= 400 || !location) {
                 return { status: response.status, body: Buffer.from(await response.arrayBuffer()), headers: response.headers };
             }
-            currentUrl = new URL(location, currentUrl).toString();
+            const destination = new URL(location, currentUrl);
+            if (destination.origin !== new URL(url).origin) throw new Error('Unexpected redirect during WeChat login');
+            currentUrl = destination.toString();
             if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
                 method = 'GET';
                 body = undefined;
@@ -175,24 +199,18 @@ async function fetchUserInfo(
 }
 
 export class WxLoginService {
-    async createQrSession(): Promise<{ session: WxLoginSession; qr: Buffer }> {
+    async createQrSession(channelId: ChannelId = 'appstore'): Promise<{ session: WxLoginSession; qr: Buffer }> {
         const cookies = new Map<string, string>();
-        const params = new URLSearchParams({
-            appid: OAUTH_APP_ID,
-            redirect_uri: `${CALLBACK_URL}?login_type=WX`,
-            response_type: 'code',
-            scope: 'snsapi_login,snsapi_runtime_pcsdk',
-            state: 'web',
-            fast_login: '1',
-            self_redirect: 'true',
-        });
-        const page = await request(`${QR_CONNECT_URL}?${params}`, cookies);
+        if (!isChannelAvailable(channelId)) throw new Error('微信扫码渠道不可用');
+        const channel = getChannel(channelId);
+        const spec = await channel.buildOAuth();
+        const page = await request(spec.url, cookies);
         if (page.status < 200 || page.status >= 300) throw new Error(`Unable to create WeChat QR session (HTTP ${page.status})`);
         const uuid = /\/connect\/qrcode\/([^"'>\s]+)/.exec(page.body.toString('utf8'))?.[1];
         if (!uuid) throw new Error('Unable to parse the WeChat QR session');
         const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies);
         if (qr.status < 200 || qr.status >= 300) throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
-        return { session: { cookies, uuid }, qr: qr.body };
+        return { session: { cookies, uuid, channel: channel.id, state: spec.state, jar: new CookieJar() }, qr: qr.body };
     }
 
     async poll(session: WxLoginSession, signal?: AbortSignal): Promise<ScanStatus> {
@@ -217,6 +235,20 @@ export class WxLoginService {
 
     async confirm(session: WxLoginSession): Promise<{ openid: string; loginBuffer: string }> {
         if (!session.oauthCode) throw new Error('Waiting for scan authorization');
+        if (session.channel) {
+            if (!session.state || !session.jar) throw new Error('微信授权会话无效，请重新扫码');
+            const credential = await getChannel(session.channel).exchange(session.oauthCode, { jar: session.jar, state: session.state });
+            if (credential.provider !== session.channel || credential.hostAppId !== getChannel(session.channel).hostAppId)
+                throw new ChannelExchangeError(session.channel, 'login_buffer', 'unexpected host app id');
+            session.openid = credential.openid;
+            session.nickname = credential.nickname;
+            session.loginBuffer = credential.loginBuffer;
+            session.refreshToken = credential.refreshToken;
+            session.accessToken = credential.accessToken;
+            session.providerData = credential.providerData;
+            session.hostAppId = credential.hostAppId;
+            return { openid: credential.openid, loginBuffer: credential.loginBuffer };
+        }
         const params = new URLSearchParams({ login_type: 'WX', code: session.oauthCode, state: 'web' });
         const callback = await request(`${CALLBACK_URL}?${params}`, session.cookies);
         if (callback.status < 200 || callback.status >= 400) throw new Error(`WeChat authorization callback failed (HTTP ${callback.status})`);
@@ -260,6 +292,26 @@ export class WxLoginService {
     /** Renew the rolling OAuth token, persisting it before requesting the next login buffer. */
     async refreshCredentials(credentials: WxCredentials, onRotated: (value: WxCredentials) => void): Promise<WxCredentials> {
         if (!credentials.openid || !credentials.refreshToken) throw new Error('微信授权凭据不完整，请重新扫码');
+        if (credentials.provider && (credentials.hostAppId || credentials.provider !== 'appstore')) {
+            const channel = getChannel(credentials.provider);
+            if (credentials.provider !== channel.id || !channel.canRefresh || !channel.refresh) throw new Error('该扫码渠道不支持自动恢复');
+            if (credentials.hostAppId && credentials.hostAppId !== channel.hostAppId) throw new Error('微信授权渠道不匹配');
+            const input: ChannelCredential = { ...credentials, provider: channel.id, unionid: '', nickname: '',
+                loginType: 'WX', expiresAt: 0, expiresIn: 0, observedAt: Date.now(), hostAppId: credentials.hostAppId || channel.hostAppId };
+            let rotated = false;
+            try {
+                const result = await channel.refresh(input, { jar: new CookieJar(), state: '', onRotated(value) {
+                    if (value.openid !== credentials.openid) throw new Error('微信授权身份不匹配');
+                    onRotated(value); rotated = true;
+                } });
+                if (result.openid !== credentials.openid) throw new Error('微信授权身份不匹配');
+                return result;
+            } catch (error: any) {
+                if (rotated && error instanceof Error && !/unexpected (user identity|host app id)/.test(error.message))
+                    Object.assign(error, { wxLoginBufferFailed: true });
+                throw error;
+            }
+        }
         const signedPost = async (url: string, payload: string, cookies: Map<string, string>) => {
             const timestamp = String(Date.now());
             const nonce = String(crypto.randomInt(1000, 10000));
@@ -299,6 +351,10 @@ export class WxLoginService {
 
     destroy(session: WxLoginSession): void {
         session.cookies.clear();
+        session.jar?.clear();
+        session.state = undefined;
+        session.hostAppId = undefined;
+        session.providerData = undefined;
         session.oauthCode = undefined;
         session.openid = undefined;
         session.nickname = undefined;

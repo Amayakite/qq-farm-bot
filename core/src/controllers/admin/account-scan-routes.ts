@@ -3,6 +3,7 @@ import { createScanCoordinator, ScanProblem } from '../../services/account-scan/
 import type { ScanTarget } from '../../services/account-scan/coordinator';
 import { assertScanEnabled, openScanSession } from '../../services/account-scan/providers';
 import { requiresNewCode } from '../../types/account';
+import { isChannelAvailable, listChannels } from '../../services/wx-login/channels/registry';
 import type { AdminContext } from './context';
 import { activateSavedAccount, persistAndLogAccount } from './account-routes';
 
@@ -30,6 +31,7 @@ export function mountAccountScanRoutes(app: Application, ctx: AdminContext): voi
             if (!account || account.ownerId !== target.tenantId) {
                 throw new ScanProblem(404, 'scan_account_not_found', '账号不存在或已删除');
             }
+            if (target.channel === 'ldplayer') throw new ScanProblem(409, 'scan_identity_unverified', '一次性渠道无法核对原账号，请使用应用宝或手游助手');
             if (account.platform !== target.platform) throw new ScanProblem(409, 'scan_platform_mismatch', '请选择此账号原有的登录平台');
         } else if (tenant.role === 'tenant' && store.getAccountsByOwner(tenant.id).length >= tenant.maxAccounts) {
             throw new ScanProblem(403, 'scan_quota_exceeded', `当前套餐最多只能添加 ${tenant.maxAccounts} 个账号`);
@@ -42,7 +44,8 @@ export function mountAccountScanRoutes(app: Application, ctx: AdminContext): voi
         checkTarget,
         save(target, credentials) {
             const account = target.accountId ? store.getAccountById(target.accountId) : null;
-            if (target.platform === 'wx' && account && credentials.wxCredentials) {
+            if (target.platform === 'wx' && account) {
+                if (!credentials.wxCredentials) throw new ScanProblem(409, 'scan_identity_unverified', '未取得可核验的微信授权，原账号未修改');
                 const existing = wxCredentials.readWxCredentials(account);
                 if (existing && existing.openid !== credentials.wxCredentials.openid) {
                     throw new ScanProblem(409, 'scan_identity_mismatch', '扫描的微信与原账号不一致，请添加新账号');
@@ -55,9 +58,8 @@ export function mountAccountScanRoutes(app: Application, ctx: AdminContext): voi
             const name = target.name || account?.name || credentials.nickname?.trim() || (target.platform === 'qq' ? 'QQ 账号' : '微信账号');
             const updating = !!account;
             const payload = { name, code, platform: target.platform, ...(updating ? { id: account.id } : { ownerId: target.tenantId }) };
-            if (target.platform === 'wx' && account) {
-                if (credentials.wxCredentials) wxCredentials.saveWxCredentials(account, credentials.wxCredentials);
-                else wxCredentials.removeWxCredentials(account);
+            if (target.platform === 'wx' && account && credentials.wxCredentials) {
+                wxCredentials.saveWxCredentials(account, credentials.wxCredentials);
             }
             const { accountId } = persistAndLogAccount(ctx, payload, { updating, enableHosting: true });
             if (target.platform === 'wx' && !account && credentials.wxCredentials) {
@@ -82,16 +84,21 @@ export function mountAccountScanRoutes(app: Application, ctx: AdminContext): voi
         }
     }
 
+    app.get('/api/account-scan/wx-channels', (_req: Request, res: Response) => {
+        res.json({ ok: true, data: listChannels().map(({ id, label, description, can_refresh, available }) => ({ id, label, description, canRefresh: can_refresh, available })) });
+    });
+
     app.post('/api/account-scan/tasks', (req: Request, res: Response) => respond(res, () => {
         const { auth, adminToken } = req as any;
-        const { platform, accountId, requestId, name } = req.body || {};
+        const { platform, accountId, requestId, name, channel } = req.body || {};
         if ((platform !== 'qq' && platform !== 'wx') || typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)
             || (accountId !== undefined && (typeof accountId !== 'string' || !accountId || accountId.length > 128))
-            || (name !== undefined && (typeof name !== 'string' || name.length > 120))) {
+            || (name !== undefined && (typeof name !== 'string' || name.length > 120))
+            || (channel !== undefined && (platform !== 'wx' || !isChannelAvailable(channel)))) {
             throw new ScanProblem(400, 'scan_invalid_request', '扫码参数无效');
         }
         const requestedName = String(name || '').trim();
-        const fingerprint = JSON.stringify([platform, accountId || '', requestedName]);
+        const fingerprint = JSON.stringify([platform, accountId || '', requestedName, channel || '']);
         const prior = scans.replay(adminToken, requestId, fingerprint);
         if (prior) return prior;
         const account = accountId ? store.getAccountById(accountId) : null;
@@ -102,7 +109,7 @@ export function mountAccountScanRoutes(app: Application, ctx: AdminContext): voi
         if (platform === 'wx' && hasLegacyWxTask(tenantId)) {
             throw new ScanProblem(409, 'scan_already_active', '当前租户已有微信扫码任务，请先关闭或等待完成');
         }
-        return scans.create({ platform, accountId, tenantId, token: adminToken, name: requestedName },
+        return scans.create({ platform, accountId, tenantId, token: adminToken, name: requestedName, channel },
             requestId, fingerprint);
     }));
 

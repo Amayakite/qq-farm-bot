@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { SettingsState } from '@/stores/setting'
 import { NCheckbox, NCheckboxGroup } from 'naive-ui/es/checkbox'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -24,7 +25,7 @@ export type AutomationSettingsFormModel = Pick<
   | 'autoAcceptHarvestStealSteal'
 > & { emailClaimHour: number | string }
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   inRanch?: boolean
   panel?: 'automation' | 'strategy'
   /** 页面级统一保存时隐藏表单自带的底部按钮。 */
@@ -45,6 +46,39 @@ const emit = defineEmits<{
 }>()
 
 const settings = defineModel<AutomationSettingsFormModel>({ required: true })
+const friends = ref<Array<{ gid: string, name: string }>>([])
+const friendsLoading = ref(false)
+const friendsNotice = ref('')
+async function loadFriendChoices() {
+  const id = props.accountId
+  if (!id || friendsLoading.value)
+    return
+  friendsLoading.value = true
+  friendsNotice.value = ''
+  try {
+    const { data } = await api.get('/api/friends', { headers: { 'x-account-id': id } })
+    if (id !== props.accountId)
+      return
+    const rows = data?.ok && Array.isArray(data.data) ? data.data : []
+    friends.value = rows.map((row: any) => ({ gid: String(row.gid), name: row.remark || row.name || row.nickname || String(row.gid) }))
+    if (!friends.value.length)
+      friendsNotice.value = '暂无可选好友，请确认账号在线后重试。'
+  }
+  catch {
+    friendsNotice.value = '未能读取好友，已保留原来的选择。'
+  }
+  finally {
+    friendsLoading.value = false
+  }
+}
+const friendChoices = computed(() => {
+  const choices = new Map(friends.value.map(friend => [friend.gid, friend.name]))
+  for (const gid of settings.value.automation.close_friend_auto_gids || []) {
+    if (!choices.has(gid))
+      choices.set(gid, gid)
+  }
+  return [...choices.entries()]
+})
 const ripeningOnly = computed(() => ['normal_ripen', 'organic_ripen'].includes(settings.value.automation.fertilizer ?? 'none'))
 const ripeningEnabled = computed(() => ripeningOnly.value || settings.value.automation.fertilizer === 'smart')
 const ripeningFertilizerLabel = computed(() => settings.value.automation.fertilizer === 'normal_ripen' ? '普通化肥' : '有机化肥')
@@ -227,6 +261,57 @@ const ranchFeedStages = [
                 help="默认 10 时，每天检查一次；0 时为午夜。加减到边界会循环。"
               />
             </div>
+          </div>
+        </section>
+
+        <section class="farm-card rounded-2xl p-4">
+          <h4 class="mb-3 text-base font-bold">节令日历</h4>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <BaseSwitch v-model="settings.automation.solar_calendar_claim_events" label="领取节令奖励" />
+            <BaseSwitch v-model="settings.automation.solar_calendar_claim_seasons" label="领取季度奖励" />
+            <BaseSwitch v-model="settings.automation.solar_calendar_answer_quiz" label="已知答案时自动答题" />
+          </div>
+        </section>
+
+        <section class="farm-card rounded-2xl p-4">
+          <h4 class="mb-3 text-base font-bold">好友互动与密友奖励</h4>
+          <BaseSwitch v-model="settings.automation.close_friend_auto_enabled" label="开启好友互动自动化" />
+          <div v-if="settings.automation.close_friend_auto_enabled" class="mt-3 space-y-3">
+            <BaseInput v-model.number="settings.automation.close_friend_auto_interval_minutes" label="检查间隔（分钟）" type="number" min="5" max="1440" />
+            <BaseSwitch v-model="settings.automation.close_friend_auto_claim_reward" label="领取密友升级奖励" />
+            <BaseSwitch v-model="settings.automation.close_friend_auto_place_item" label="给选中的好友放置背包道具" />
+            <div v-if="settings.automation.close_friend_auto_place_item" class="space-y-2">
+              <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">会消耗已有的农场道具。没有选择好友或无法确认亲密度额度时跳过。</p>
+              <button type="button" class="rounded-lg border px-3 py-1.5 text-sm" :disabled="friendsLoading" @click="loadFriendChoices">
+                {{ friendsLoading ? '读取中…' : '加载好友列表' }}
+              </button>
+              <span class="ml-2 text-xs">已选 {{ settings.automation.close_friend_auto_gids?.length || 0 }} / 50</span>
+              <p v-if="friendsNotice" role="status" class="text-sm">{{ friendsNotice }}</p>
+              <div v-if="friendChoices.length" class="max-h-48 overflow-y-auto">
+                <NCheckboxGroup :value="settings.automation.close_friend_auto_gids || []" :max="50" @update:value="settings.automation.close_friend_auto_gids = $event.map(String)">
+                  <div class="grid grid-cols-2 gap-2">
+                    <NCheckbox v-for="[gid, name] in friendChoices" :key="gid" :value="gid" :label="name" />
+                  </div>
+                </NCheckboxGroup>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="farm-card rounded-2xl p-4">
+          <h4 class="mb-1 text-base text-gray-900 font-bold dark:text-gray-100">宠物旅行自动化</h4>
+          <p class="mb-4 text-xs text-gray-500 dark:text-gray-400">仅对当前账号生效。可单独领取奖励，购买食物需要选择允许使用的货币。</p>
+          <BaseSwitch v-model="settings.automation.travel_auto_enabled" label="开启旅行自动化" />
+          <div v-if="settings.automation.travel_auto_enabled" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <BaseSwitch v-model="settings.automation.travel_auto_start_trip" label="自动出游" />
+            <BaseSwitch v-model="settings.automation.travel_auto_claim_letter" label="自动领取信件" />
+            <BaseSwitch v-model="settings.automation.travel_auto_claim_settle" label="自动领取游历结算" />
+            <BaseSwitch v-model="settings.automation.travel_auto_claim_pass" label="自动领取活动奖励" />
+            <BaseSwitch v-model="settings.automation.travel_auto_guard_swap" label="出游时调整看护宠物" :disabled="!settings.automation.travel_auto_start_trip" />
+            <BaseSwitch v-model="settings.automation.travel_auto_buy_food" label="购买旅行食物" :disabled="!settings.automation.travel_auto_start_trip" />
+            <BaseSwitch v-model="settings.automation.travel_auto_buy_allow_gold" label="允许使用金币购买" :disabled="!settings.automation.travel_auto_start_trip || !settings.automation.travel_auto_buy_food" />
+            <BaseSwitch v-model="settings.automation.travel_auto_buy_allow_coupon" label="允许使用点券购买" :disabled="!settings.automation.travel_auto_start_trip || !settings.automation.travel_auto_buy_food" />
+            <BaseSwitch v-model="settings.automation.travel_auto_buy_allow_diamond" label="允许使用钻石购买" :disabled="!settings.automation.travel_auto_start_trip || !settings.automation.travel_auto_buy_food" />
           </div>
         </section>
 

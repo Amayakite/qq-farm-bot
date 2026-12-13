@@ -29,6 +29,15 @@ test('WeChat credentials are encrypted, scoped to account identity, and replaced
     assert.equal(saveWxCredentials(a, { ...secret, refreshToken: 'new-token' }, original.revision), true);
     assert.equal(saveWxCredentials(a, secret, original.revision), false);
     assert.equal(readWxCredentials(a).refreshToken, 'new-token');
+    const issued = { ...secret, provider: 'gameassist', providerData: { scope: 'private-provider-data' }, hostAppId: 'test-host' };
+    assert.equal(saveWxCredentials(a, issued), true);
+    const reloaded = readWxCredentials(a);
+    assert.equal(reloaded.provider, issued.provider);
+    assert.deepEqual(reloaded.providerData, issued.providerData);
+    assert.equal(reloaded.hostAppId, issued.hostAppId);
+    assert.ok(!fs.readFileSync(file, 'utf8').includes('private-provider-data'));
+    assert.throws(() => saveWxCredentials(a, { ...issued, provider: 'ldplayer' }), /渠道无效/);
+    assert.equal(readWxCredentials(a).revision, reloaded.revision);
     fs.unlinkSync(path.join(dir, 'wx-credential-key'));
     assert.throws(() => readWxCredentials(a));
     assert.throws(() => saveWxCredentials(other, secret), /密钥缺失/);

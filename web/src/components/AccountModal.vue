@@ -45,6 +45,8 @@ const errorMessage = ref('')
 const activeLoginTab = ref<'code' | Platform>('code')
 const loginSettingsLoaded = ref(false)
 const loginSettings = ref({ qqQrLogin: false, wechatQrLogin: false })
+const wxChannels = ref<Array<{ id: string, label: string, canRefresh: boolean, available: boolean }>>([])
+const wxChannel = ref('appstore')
 let settingsVersion = 0
 const editPlatform = computed<Platform>(() => props.editData?.platform === 'wx' ? 'wx' : 'qq')
 const availablePlatforms = computed(() => ({
@@ -73,6 +75,14 @@ async function loadLoginSettings() {
       return
     const data = response.data?.data
     loginSettings.value = { qqQrLogin: data?.qqQrLogin === true, wechatQrLogin: data?.wechatQrLogin === true }
+    if (loginSettings.value.wechatQrLogin) {
+      try {
+        const channels = await api.get('/api/account-scan/wx-channels', { skipErrorToast: true } as any)
+        if (version === settingsVersion && Array.isArray(channels.data?.data))
+          wxChannels.value = channels.data.data
+      }
+      catch { wxChannels.value = [] }
+    }
   }
   catch {
     if (version === settingsVersion)
@@ -176,7 +186,7 @@ async function startScan() {
     return
   const name = form.name.trim()
   const accountId = props.editData?.id === undefined ? undefined : String(props.editData.id)
-  const intent = JSON.stringify([platform, accountId, name])
+  const intent = JSON.stringify([platform, accountId, name, platform === 'wx' ? wxChannel.value : ''])
   if (scan.value || lastRequest?.intent !== intent) {
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
     lastRequest = { id, intent }
@@ -186,7 +196,7 @@ async function startScan() {
   scanError.value = ''
   scanStarting.value = true
   try {
-    const response = await api.post(taskPath, { platform, accountId, name, requestId: lastRequest!.id }, { skipErrorToast: true } as any)
+    const response = await api.post(taskPath, { platform, accountId, name, requestId: lastRequest!.id, ...(platform === 'wx' ? { channel: wxChannel.value } : {}) }, { skipErrorToast: true } as any)
     const task = response.data.data as ScanTask
     if (version !== scanVersion) {
       if (!terminal.has(task.status))
@@ -215,6 +225,7 @@ watch(() => props.show, (show) => {
   if (show) {
     errorMessage.value = ''
     activeLoginTab.value = 'code'
+    wxChannel.value = 'appstore'
     form.name = props.editData?.name || ''
     form.code = ''
     form.platform = editPlatform.value
@@ -222,7 +233,7 @@ watch(() => props.show, (show) => {
   }
 }, { immediate: true })
 
-watch(activeLoginTab, () => {
+watch([activeLoginTab, wxChannel], () => {
   errorMessage.value = ''
   resetScan()
 })
@@ -299,6 +310,17 @@ onBeforeUnmount(resetScan)
           </div>
         </div>
         <div v-else class="space-y-4" role="tabpanel" :aria-label="scanLabel">
+          <label v-if="activeLoginTab === 'wx' && wxChannels.length" class="block text-sm">
+            <span class="mb-1 block">微信扫码渠道</span>
+            <select v-model="wxChannel" class="w-full rounded-lg border bg-transparent p-2" :disabled="scanInProgress">
+              <option v-for="channel in wxChannels" :key="channel.id" :value="channel.id" :disabled="!channel.available || (!!editData && !channel.canRefresh)">
+                {{ channel.label }}{{ channel.canRefresh ? ' · 支持续期' : ' · 掉线需重新扫码' }}
+              </option>
+            </select>
+            <span v-if="wxChannel === 'ldplayer'" class="mt-2 block text-xs leading-relaxed text-amber-600 dark:text-amber-400">
+              将通过雷电模拟器获取一次性授权。此渠道仅支持新建账号，无法自动续期。
+            </span>
+          </label>
           <BaseInput
             v-model="form.name"
             label="账号备注（可留空）"

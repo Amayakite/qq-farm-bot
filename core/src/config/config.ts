@@ -50,12 +50,11 @@ interface RuntimeConfig extends SystemConfig {
 // ============ 设备预设 ============
 
 // clientVersion 由 CONFIG.clientVersion 动态获取，不写死在预设中
-// Verified in the official QQ PlayerLogin and Heartbeat from the 2026-11-17 capture.
-const DEFAULT_CLIENT_VERSION = '1.17.1.14_20261117';
-const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1796086382972;
-// Independently verified from the official WeChat package 82 configuration on 2026-11-17.
-const DEFAULT_WX_CLIENT_VERSION = '1.17.1.14_20261117';
-const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1796087455006;
+// Keep QQ and WeChat release timestamps independent so newer operator overrides survive.
+const DEFAULT_CLIENT_VERSION = '1.18.1.19_20261210';
+const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1797101642639;
+const DEFAULT_WX_CLIENT_VERSION = '1.18.1.19_20261210';
+const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1797101642639;
 const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
 
 function resolveClientVersion(savedVersion: unknown, savedUpdatedAt: unknown, platform = 'qq'): { clientVersion: string; clientVersionUpdatedAt: number } {

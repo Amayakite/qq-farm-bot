@@ -16,7 +16,7 @@ export interface ScanSession {
 export interface ScanCredentials {
     code: string;
     nickname?: string;
-    wxCredentials?: { openid: string; loginBuffer: string; refreshToken: string; accessToken: string };
+    wxCredentials?: { openid: string; loginBuffer: string; refreshToken: string; accessToken: string; provider?: 'appstore' | 'gameassist' | 'ldplayer'; providerData?: Record<string, any>; hostAppId?: string };
 }
 
 export interface ScanTarget {
@@ -25,6 +25,7 @@ export interface ScanTarget {
     token: string;
     accountId?: string;
     name: string;
+    channel?: 'appstore' | 'gameassist' | 'ldplayer';
 }
 
 export class ScanProblem extends Error {
@@ -54,7 +55,7 @@ interface ScanTask {
 }
 
 interface CoordinatorOptions {
-    open: (platform: ScanPlatform) => Promise<ScanSession>;
+    open: (platform: ScanPlatform, channel?: ScanTarget['channel']) => Promise<ScanSession>;
     checkTarget: (target: ScanTarget) => void;
     save: (target: ScanTarget, result: ScanCredentials) => string;
     observe?: (entry: { taskId: string; tenantId: string; platform: ScanPlatform; stage: ScanStatus; next: ScanStatus; durationMs: number; errorType?: string }) => void;
@@ -140,7 +141,7 @@ export function createScanCoordinator({ open, checkTarget, save, observe, now = 
             checkTarget(task.target);
             if (task.status === 'queued') {
                 transition(task, 'creating');
-                task.session = await open(task.target.platform);
+                task.session = await open(task.target.platform, task.target.channel);
                 if (task.stop || task.expiresAt <= now() || task.session.expiresAt <= now() || task.lastSeen <= now() - CLIENT_TTL_MS) {
                     return await finish(task, task.stop || 'expired');
                 }

@@ -81,6 +81,25 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         farm_harvest_tiangong: true,
         farm_push: true,
         farm_illustrated: false,
+        solar_calendar_claim_events: false,
+        solar_calendar_claim_seasons: false,
+        solar_calendar_answer_quiz: false,
+        close_friend_auto_enabled: false,
+        close_friend_auto_interval_minutes: 30,
+        close_friend_auto_gids: [],
+        close_friend_auto_place_item: false,
+        close_friend_auto_claim_reward: false,
+        travel_auto_enabled: false,
+        travel_auto_claim_letter: false,
+        travel_auto_claim_settle: false,
+        travel_auto_claim_pass: false,
+        travel_auto_start_trip: false,
+        travel_auto_buy_food: false,
+        travel_auto_buy_allow_gold: false,
+        travel_auto_buy_allow_coupon: false,
+        travel_auto_buy_allow_diamond: false,
+        travel_auto_guard_swap: false,
+
         land_upgrade: true,
         friend: true,
         friend_auto_accept: true,
@@ -328,6 +347,10 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             automation[key] = normalizeFertilizerLandTypes(srcAutomation[key], DEFAULT_FERTILIZER_LAND_TYPES);
             continue;
         }
+        if (key === 'close_friend_auto_gids') {
+            automation[key] = [...(srcAutomation[key] ?? automation[key])];
+            continue;
+        }
         if (key === 'ranch_coop_cub_priority' || key === 'ranch_shed_cub_priority') {
             automation[key] = [...(srcAutomation[key] ?? automation[key])];
             continue;
@@ -408,6 +431,14 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
             } else if (k === 'fertilizer_smart_seconds') {
                 cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
+            } else if (k === 'close_friend_auto_interval_minutes') {
+                cfg.automation[k] = Math.max(5, Math.min(1440, Number.parseInt(String(v), 10) || 30));
+            } else if (k === 'close_friend_auto_gids') {
+                cfg.automation[k] = Array.isArray(v)
+                    ? [...new Set(v.map(gid => String(gid).trim()).filter(gid => /^[1-9]\d{0,18}$/.test(gid) && BigInt(gid) <= 9223372036854775807n))].slice(0, 50)
+                    : [];
+            } else if (/^(travel_auto_|solar_calendar_|close_friend_auto_)/.test(k)) {
+                (cfg.automation as any)[k] = v === true;
             } else if (k === 'yishu_scan_friend_limit') {
                 (cfg.automation as any)[k] = Math.max(1, Math.min(200, Number.parseInt(String(v), 10) || 60));
             } else if (k === 'yishu_scan_interval_minutes') {

@@ -24,7 +24,13 @@ const { getBag, getBagItems } = require('./warehouse');
 const SPECIAL_INTERACTION_TYPE = 'additemuseitem';
 const MAX_BATCH_LANDS = 48;
 const MAX_SIGNED_INT64 = 9223372036854775807n;
-const FRIEND_FARM_ITEM_IDS: Set<number> = new Set([5005]);
+function isFarmPlacementItemMetadata(info: any): boolean {
+    if (!info || typeof info !== 'object') return false;
+    if (Number(info.type) !== 23 || Number(info.can_use) <= 0) return false;
+    if (String(info.interaction_type || '').trim()) return false;
+    const text = `${String(info.desc || '')} ${String(info.effectDesc || '')}`;
+    return /放置|放出/.test(text);
+}
 
 /**
  * 可以对自己农场使用的互动道具白名单。
@@ -114,8 +120,7 @@ function isLandInteractionMetadata(info: any): boolean {
 }
 
 function isFriendFarmInteractionMetadata(info: any): boolean {
-    const itemId = Number(info?.id) || 0;
-    return !!info && Number(info.type) === 23 && Number(info.can_use) > 0 && FRIEND_FARM_ITEM_IDS.has(itemId);
+    return isFarmPlacementItemMetadata(info) || (Number(info?.id) === 5005 && Number(info.type) === 23 && Number(info.can_use) > 0);
 }
 
 function isSelfLandInteractionMetadata(info: any): boolean {
@@ -351,6 +356,15 @@ async function sendFriendFarmItemUse(itemId: number, stack: any, friendGid: stri
 
 function normalizedErrorCode(error: any): string {
     return String(error?.code || String(error?.message || '').match(/\bcode=(\d+)\b/)?.[1] || 'FRIEND_INTERACTION_USE_FAILED');
+}
+
+const INTERACTION_LIMIT_ERROR_CODE: number = 1033011;
+
+function isInteractionLimitError(error: any): boolean {
+    const text = `${String(error?.errorMessage || '')} ${String(error?.message || '')}`;
+    return normalizedErrorCode(error) === String(INTERACTION_LIMIT_ERROR_CODE)
+        || /同时存在|数量已达上限|已达上限|达到上限/.test(text)
+        || normalizedErrorCode(error) === '1003008';
 }
 
 function interactionFailure(itemName: string, landId: string, error: any, target: any = null): any {
@@ -723,6 +737,7 @@ function useSelfInteractionItemBatch(itemIdInput: unknown, landIdsInput: unknown
 
 module.exports = {
     MAX_BATCH_LANDS,
+    isInteractionLimitError,
     SELF_USABLE_INTERACTION_ITEM_IDS,
     isFriendLandInteractionMetadata,
     isSelfLandInteractionMetadata,
