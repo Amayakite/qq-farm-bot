@@ -11,7 +11,7 @@ import {
 } from './credentials';
 import type { ChannelCredential, ExchangeContext, OAuthSpec, RefreshContext, ScanChannel } from './types';
 import { ChannelExchangeError, loginBufferHostAppId } from './types';
-import { wsPing } from './ws';
+import { GuidRegistrationError, wsPing } from './ws';
 
 /** 应用宝宿主与小游戏运行时身份。 */
 export const APPSTORE_APP_ID = 'wxd44977328b36e647';
@@ -29,7 +29,7 @@ export const WEIXIN_REFERER = 'https://open.weixin.qq.com/';
 /** 官方网页脚本里的 Ual-Access 签名口令，非用户凭据。 */
 const LOGIN_BUFFER_ACCESS_KEY = 'wgrdg373hy26ww2';
 const DEFAULT_EXPIRES_IN_SECONDS = 7200;
-const GUID_REGISTER_TIMEOUT_MS = 12_000;
+const GUID_REGISTER_TIMEOUT_MS = 5_000;
 
 /** 32 位小写十六进制 guid，与桌面客户端形态一致。 */
 export function newAppStoreGuid(): string {
@@ -41,23 +41,13 @@ export function newAppStoreGuid(): string {
  * （负载 {"guid":"<guid>","type":2}），收到 PONG 才算激活。
  * 未注册的 guid 在 OAuth 回调会被网关直接拒绝（403 / -107）。
  */
-export async function registerAppStoreGuid(guid: string, timeoutMs = GUID_REGISTER_TIMEOUT_MS): Promise<void> {
+export async function registerAppStoreGuid(guid: string, timeoutMs = GUID_REGISTER_TIMEOUT_MS, signal?: AbortSignal): Promise<void> {
     const payload = JSON.stringify({ guid, type: 2 });
-    try {
-        await wsPing(SUBSCRIBE_URL, payload, timeoutMs);
-    } catch (error: any) {
-        // 归一成可归类文案；service 层会把「未收到 PONG」转成可操作的中文提示。
-        const reason = /timed out|timeout/i.test(String(error?.message || error))
-            ? 'WeChat client GUID registration did not receive pong'
-            : `WeChat client GUID registration failed: ${String(error?.message || error).slice(0, 120)}`;
-        throw new ChannelExchangeError('appstore', 'guid_register', reason);
-    }
+    await wsPing(SUBSCRIBE_URL, payload, timeoutMs, signal);
 }
 
 /** 可注入的 guid 注册入口：运行时走真实 WebSocket，测试里替换成桩。 */
-export const guidRegistrar: { current: (guid: string, timeoutMs?: number) => Promise<void> } = {
-    current: (guid, timeoutMs) => registerAppStoreGuid(guid, timeoutMs),
-};
+export const guidRegistrar = { current: registerAppStoreGuid };
 
 export function buildOAuthUrl(appId: string, redirectUri: string, state: string, extra: Record<string, string> = {}): OAuthSpec {
     const params = new URLSearchParams({
@@ -191,9 +181,17 @@ export const appstoreChannel: ScanChannel = {
     hostAppId: APPSTORE_APP_ID,
     canRefresh: true,
 
-    async buildOAuth(): Promise<OAuthSpec> {
-        const guid = newAppStoreGuid();
-        await guidRegistrar.current(guid);
+    async buildOAuth(signal?: AbortSignal): Promise<OAuthSpec> {
+        let guid = newAppStoreGuid();
+        try {
+            await guidRegistrar.current(guid, GUID_REGISTER_TIMEOUT_MS, signal);
+        } catch (error) {
+            // Only retry transient failures before requesting a QR. Never replay authorization.
+            if (signal?.aborted || !(error instanceof GuidRegistrationError)
+                || !['connection', 'closed', 'timeout'].includes(error.reason)) throw error;
+            guid = newAppStoreGuid();
+            await guidRegistrar.current(guid, GUID_REGISTER_TIMEOUT_MS, signal);
+        }
         const params = new URLSearchParams({
             appid: APPSTORE_APP_ID,
             redirect_uri: `${CALLBACK_URL}?login_type=WX`,

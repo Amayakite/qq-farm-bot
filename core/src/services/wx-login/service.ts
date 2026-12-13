@@ -4,11 +4,41 @@ import { CookieJar } from './channels/http';
 import { getChannel, isChannelAvailable } from './channels/registry';
 import type { ChannelCredential, ChannelId, ScanChannel } from './channels/types';
 import { ChannelExchangeError } from './channels/types';
+import { GuidRegistrationError } from './channels/ws';
+
+/** Only fixed categories enter task logs. Keep callback parameters and response bodies private. */
+export function channelFailureType(error: unknown, phase: 'qr' | 'authorization'): string {
+    if (error instanceof GuidRegistrationError) return 'wx_guid_' + error.reason;
+    if (error instanceof ChannelExchangeError) {
+        if (error.stage === 'guid_register') return 'wx_guid_failed';
+        if (error.stage === 'oauth_callback') {
+            if (/HTTP 403\b/.test(error.message)) return 'wx_callback_forbidden';
+            if (/missing snsapi_runtime_pcsdk scope/.test(error.message)) return 'wx_callback_scope';
+            if (/callback did not provide/.test(error.message)) return 'wx_callback_incomplete';
+            return 'wx_callback_failed';
+        }
+        if (error.stage === 'login_buffer') {
+            if (/unexpected host app id/.test(error.message)) return 'wx_host_mismatch';
+            return error.code != null ? 'wx_buffer_rejected' : 'wx_buffer_failed';
+        }
+    }
+    return phase === 'qr' ? 'wx_qr_failed' : 'wx_authorization_failed';
+}
 
 export function describeChannelError(channel: ScanChannel, error: unknown): string {
     // Never expose upstream response text, URLs, OAuth codes or cookies to clients.
     if (error instanceof ChannelExchangeError) {
-        if (error.stage === 'guid_register') return channel.label + ' guid 激活未收到网关应答，请重试或切换渠道';
+        if (error.stage === 'guid_register') {
+            if (error instanceof GuidRegistrationError && error.reason === 'unexpected_pong')
+                return channel.label + '扫码网关返回了无法识别的应答，请切换渠道';
+            if (error instanceof GuidRegistrationError && error.reason === 'timeout')
+                return channel.label + '扫码网关响应超时，请重新获取二维码或切换渠道';
+            return channel.label + '扫码网关连接中断，请重新获取二维码或切换渠道';
+        }
+        if (error.stage === 'oauth_callback' && /missing snsapi_runtime_pcsdk scope/.test(error.message))
+            return channel.label + '未获得小游戏授权，请重新扫码并确认授权';
+        if (error.stage === 'oauth_callback' && /callback did not provide/.test(error.message))
+            return channel.label + '返回的授权信息不完整，请重新扫码或切换渠道';
         if (error.stage === 'oauth_callback' && /state is invalid/i.test(error.message)) return channel.label + '状态校验失败，请重新打开二维码';
         if (/HTTP 403/.test(error.message)) return channel.label + '暂时拒绝授权，请切换扫码渠道';
         if (error.stage === 'login_buffer') return channel.label + '未能获取登录授权，请重新扫码';
@@ -199,16 +229,17 @@ async function fetchUserInfo(
 }
 
 export class WxLoginService {
-    async createQrSession(channelId: ChannelId = 'appstore'): Promise<{ session: WxLoginSession; qr: Buffer }> {
+    async createQrSession(channelId: ChannelId = 'appstore', signal?: AbortSignal): Promise<{ session: WxLoginSession; qr: Buffer }> {
         const cookies = new Map<string, string>();
         if (!isChannelAvailable(channelId)) throw new Error('微信扫码渠道不可用');
         const channel = getChannel(channelId);
-        const spec = await channel.buildOAuth();
-        const page = await request(spec.url, cookies);
+        const spec = await channel.buildOAuth(signal);
+        signal?.throwIfAborted();
+        const page = await request(spec.url, cookies, {}, undefined, signal);
         if (page.status < 200 || page.status >= 300) throw new Error(`Unable to create WeChat QR session (HTTP ${page.status})`);
         const uuid = /\/connect\/qrcode\/([^"'>\s]+)/.exec(page.body.toString('utf8'))?.[1];
         if (!uuid) throw new Error('Unable to parse the WeChat QR session');
-        const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies);
+        const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies, {}, undefined, signal);
         if (qr.status < 200 || qr.status >= 300) throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
         return { session: { cookies, uuid, channel: channel.id, state: spec.state, jar: new CookieJar() }, qr: qr.body };
     }

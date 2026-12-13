@@ -1,6 +1,6 @@
 import { createQqLoginClient } from '../qq-login/service';
 import { getChannel } from '../wx-login/channels/registry';
-import { describeChannelError, WxLoginService } from '../wx-login/service';
+import { channelFailureType, describeChannelError, WxLoginService } from '../wx-login/service';
 import { ScanProblem } from './coordinator';
 import type { ScanPlatform, ScanSession } from './coordinator';
 
@@ -15,7 +15,7 @@ export function assertScanEnabled(platform: ScanPlatform): void {
     throw new ScanProblem(403, 'scan_disabled', platform === 'wx' ? '微信扫码登录未开启' : 'QQ 扫码登录未开启');
 }
 
-export async function openScanSession(platform: ScanPlatform, channel?: 'appstore' | 'gameassist' | 'ldplayer'): Promise<ScanSession> {
+export async function openScanSession(platform: ScanPlatform, channel?: 'appstore' | 'gameassist' | 'ldplayer', signal?: AbortSignal): Promise<ScanSession> {
     assertScanEnabled(platform);
     if (platform === 'qq') {
         const client = createQqLoginClient();
@@ -38,10 +38,10 @@ export async function openScanSession(platform: ScanPlatform, channel?: 'appstor
         };
     }
     const provider = getChannel(channel || 'appstore');
-    const failChannel = (error: unknown): never => {
-        throw new ScanProblem(502, 'wx_channel_failed', describeChannelError(provider, error));
+    const failChannel = (phase: 'qr' | 'authorization') => (error: unknown): never => {
+        throw new ScanProblem(502, channelFailureType(error, phase), describeChannelError(provider, error));
     };
-    const { session, qr } = await wxLogin.createQrSession(provider.id).catch(failChannel);
+    const { session, qr } = await wxLogin.createQrSession(provider.id, signal).catch(failChannel('qr'));
     return {
         qrImage: `data:image/jpeg;base64,${qr.toString('base64')}`,
         expiresAt: Date.now() + WX_QR_TTL_MS,
@@ -50,7 +50,7 @@ export async function openScanSession(platform: ScanPlatform, channel?: 'appstor
             return { status: status === 'waiting' ? 'waiting_scan' : status === 'authorized' ? 'confirmed' : status };
         },
         async authorize() {
-            await wxLogin.confirm(session).catch(failChannel);
+            await wxLogin.confirm(session).catch(failChannel('authorization'));
             const code = await wxLogin.issueCode(session, WX_APP_ID);
             const wxCredentials = provider.canRefresh && session.openid && session.loginBuffer && session.refreshToken && session.accessToken
                 ? { openid: session.openid, loginBuffer: session.loginBuffer, refreshToken: session.refreshToken, accessToken: session.accessToken,

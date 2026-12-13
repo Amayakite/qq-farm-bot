@@ -16,6 +16,28 @@ function deferred() {
     return { promise, resolve };
 }
 
+test('WeChat cancellation during QR creation frees this tenant and logs only channel metadata', async t => {
+    const stages = [];
+    const scans = createScanCoordinator({
+        checkTarget() {},
+        save: assert.fail,
+        open: async (_platform, _channel, signal) => new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+        }),
+        observe: event => stages.push(event),
+    });
+    t.after(scans.dispose);
+    const tenant = { ...target('a', 'wx'), channel: 'appstore' };
+    const first = scans.create(tenant, 'request-a', 'appstore');
+    const work = scans.tick();
+    scans.cancel(first.id, tenant.token);
+    await work;
+    assert.equal(scans.status(first.id, tenant.token).status, 'cancelled');
+    assert.ok(stages.every(row => row.channel === 'appstore' && !row.token && !row.qrImage));
+    const next = scans.create({ ...tenant, channel: 'gameassist' }, 'request-b', 'gameassist');
+    assert.equal(next.status, 'queued');
+});
+
 test('QQ jobs wait for the provider after restart and run in tenant arrival order', async t => {
     let time = 0;
     let starts = 0;

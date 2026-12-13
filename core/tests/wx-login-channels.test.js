@@ -7,7 +7,7 @@ const { loginBufferHostAppId } = require('../dist/services/wx-login/channels/typ
 const { guidRegistrar, newAppStoreGuid, YYB_CLIENT_UA, WEIXIN_REFERER } = require('../dist/services/wx-login/channels/appstore');
 const { httpRequest } = require('../dist/services/wx-login/channels/http');
 const { ChannelExchangeError } = require('../dist/services/wx-login/channels/types');
-const { WxLoginService, describeChannelError } = require('../dist/services/wx-login/service');
+const { WxLoginService, describeChannelError, channelFailureType } = require('../dist/services/wx-login/service');
 
 /** 替换 guid 注册入口为桩，测试不连真实 WebSocket 网关。 */
 function stubGuidRegistrar(task) {
@@ -226,9 +226,18 @@ test('service：应用宝可创建扫码会话（guid 注册桩），雷电不�
 test('guid 注册与 state 校验失败转成可操作的中文提示', () => {
     const channel = getChannel('appstore');
     const noPong = new ChannelExchangeError('appstore', 'guid_register', 'WeChat client GUID registration did not receive pong');
-    assert.match(describeChannelError(channel, noPong), /guid 激活未收到网关应答/);
+    assert.match(describeChannelError(channel, noPong), /扫码网关连接中断/);
     const badState = new ChannelExchangeError('appstore', 'oauth_callback', 'WeChat authorization state is invalid');
     assert.match(describeChannelError(channel, badState), /状态校验失败，请重新打开二维码/);
+});
+
+test('识别授权回调和换票失败，不记录原始报文', () => {
+    const failure = (step, detail) => channelFailureType(new ChannelExchangeError('gameassist', step, detail), 'authorization');
+    assert.equal(failure('oauth_callback', 'HTTP 403 private'), 'wx_callback_forbidden');
+    assert.equal(failure('oauth_callback', 'missing snsapi_runtime_pcsdk scope'), 'wx_callback_scope');
+    assert.equal(failure('login_buffer', 'unexpected host app id'), 'wx_host_mismatch');
+    assert.equal(failure('login_buffer', 'private'), 'wx_buffer_failed');
+    assert.equal(channelFailureType(new Error('private'), 'qr'), 'wx_qr_failed');
 });
 
 test('应用宝授权使用同一会话的注册状态，403 不会泄漏回调内容', async () => {

@@ -46,7 +46,7 @@ interface ScanTask {
     retryAt: number;
     busy: boolean;
     stop?: 'cancelled' | 'expired';
-    pollAbort?: AbortController;
+    requestAbort?: AbortController;
     session?: ScanSession;
     qrImage?: string;
     accountId?: string;
@@ -55,10 +55,10 @@ interface ScanTask {
 }
 
 interface CoordinatorOptions {
-    open: (platform: ScanPlatform, channel?: ScanTarget['channel']) => Promise<ScanSession>;
+    open: (platform: ScanPlatform, channel?: ScanTarget['channel'], signal?: AbortSignal) => Promise<ScanSession>;
     checkTarget: (target: ScanTarget) => void;
     save: (target: ScanTarget, result: ScanCredentials) => string;
-    observe?: (entry: { taskId: string; tenantId: string; platform: ScanPlatform; stage: ScanStatus; next: ScanStatus; durationMs: number; errorType?: string }) => void;
+    observe?: (entry: { taskId: string; tenantId: string; platform: ScanPlatform; channel?: ScanTarget['channel']; stage: ScanStatus; next: ScanStatus; durationMs: number; errorType?: string }) => void;
     now?: () => number;
 }
 
@@ -92,6 +92,7 @@ export function createScanCoordinator({ open, checkTarget, save, observe, now = 
         if (task.status === status) return;
         const time = now();
         observe?.({ taskId: task.id, tenantId: task.target.tenantId, platform: task.target.platform,
+            channel: task.target.platform === 'wx' ? task.target.channel || 'appstore' : undefined,
             stage: task.status, next: status, durationMs: time - task.stageAt, errorType });
         task.status = status;
         task.stageAt = time;
@@ -111,7 +112,7 @@ export function createScanCoordinator({ open, checkTarget, save, observe, now = 
 
     function stopTask(task: ScanTask, reason: 'cancelled' | 'expired') {
         task.stop = reason;
-        task.pollAbort?.abort();
+        task.requestAbort?.abort();
     }
 
     async function finish(task: ScanTask, status: TerminalStatus, problem?: ScanProblem) {
@@ -141,7 +142,14 @@ export function createScanCoordinator({ open, checkTarget, save, observe, now = 
             checkTarget(task.target);
             if (task.status === 'queued') {
                 transition(task, 'creating');
-                task.session = await open(task.target.platform, task.target.channel);
+                // Cancelling while creating a WeChat QR must also release the tenant's slot.
+                const controller = task.target.platform === 'wx' ? new AbortController() : undefined;
+                task.requestAbort = controller;
+                try {
+                    task.session = await open(task.target.platform, task.target.channel, controller?.signal);
+                } finally {
+                    task.requestAbort = undefined;
+                }
                 if (task.stop || task.expiresAt <= now() || task.session.expiresAt <= now() || task.lastSeen <= now() - CLIENT_TTL_MS) {
                     return await finish(task, task.stop || 'expired');
                 }
@@ -153,8 +161,8 @@ export function createScanCoordinator({ open, checkTarget, save, observe, now = 
             }
 
             const controller = new AbortController();
-            task.pollAbort = controller;
-            const state = await task.session!.poll(controller.signal).finally(() => { task.pollAbort = undefined; });
+            task.requestAbort = controller;
+            const state = await task.session!.poll(controller.signal).finally(() => { task.requestAbort = undefined; });
             if (task.stop) return await finish(task, task.stop);
             if (state.qrImage) task.qrImage = state.qrImage;
             if (state.status === 'waiting_scan' || state.status === 'scanned') {
