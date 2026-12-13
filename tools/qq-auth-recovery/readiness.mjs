@@ -78,9 +78,12 @@ function blocked() {
 
 function qrFrom(value) {
   if (typeof value === 'string') return value.trim();
-  const qr = value?.qrcodeurl ?? value?.qrcode ?? value?.qrCode ?? value?.qrUrl ?? value?.qr_url
-    ?? value?.image ?? value?.imageUrl ?? value?.image_url ?? value?.base64;
-  return typeof qr === 'string' ? qr.trim() : '';
+  // A WebUI response can keep an empty legacy key alongside the populated alias.
+  for (const key of ['qrcodeurl', 'qrCodeUrl', 'qrcode', 'qrCode', 'qrUrl', 'qr_url', 'image', 'imageUrl', 'image_url', 'base64']) {
+    const candidate = value?.[key];
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim();
+  }
+  return '';
 }
 
 export function requestNapcatRecreate(directory) {

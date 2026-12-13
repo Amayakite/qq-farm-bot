@@ -7,6 +7,8 @@ import {
     SYZS_CHECK_LOGIN_URL,
     YYB_CHECK_LOGIN_URL,
     YYB_REFRESH_TOKEN_URL,
+    callbackFields,
+    loginBufferValue,
     requestTokenRefresh,
 } from './credentials';
 import type { ChannelCredential, ExchangeContext, OAuthSpec, RefreshContext, ScanChannel } from './types';
@@ -121,11 +123,7 @@ export async function requestLoginBuffer(
     if (code !== 0) {
         throw new ChannelExchangeError('appstore', 'login_buffer', 'credential response rejected', code);
     }
-    const source = data || {};
-    const snake = source?.ext_info?.list_s?.login_buffer?.value;
-    const camel = source?.extInfo?.listS?.loginBuffer?.value;
-    const value = (Array.isArray(snake) ? snake[0] : undefined) || (Array.isArray(camel) ? camel[0] : undefined) || '';
-    const loginBuffer = typeof value === 'string' ? value.trim() : '';
+    const loginBuffer = loginBufferValue(data);
     if (!loginBuffer) throw new ChannelExchangeError('appstore', 'login_buffer', 'missing login buffer');
     const hostAppId = loginBufferHostAppId(loginBuffer);
     if (!hostAppId) throw new ChannelExchangeError('appstore', 'login_buffer', 'unreadable login buffer');
@@ -222,15 +220,12 @@ export const appstoreChannel: ScanChannel = {
         if (callback.status < 200 || callback.status >= 400) {
             throw new ChannelExchangeError('appstore', 'oauth_callback', `HTTP ${callback.status}`);
         }
-        const openid = ctx.jar.get(host, 'openid') || '';
-        const accessToken = ctx.jar.get(host, 'accesstoken') || '';
-        if (!openid) throw new ChannelExchangeError('appstore', 'oauth_callback', 'callback did not provide openid');
-        if (!accessToken) throw new ChannelExchangeError('appstore', 'oauth_callback', 'callback did not provide access token');
-        const refreshToken = ctx.jar.get(host, 'refreshtoken') || '';
-        const loginType = ctx.jar.get(host, 'logintype') || 'WX';
-        const expiresIn = positiveSeconds(ctx.jar.get(host, 'expires_in'));
+        const fields = callbackFields('appstore', callback.body, ctx.jar.entries(host), guid);
+        const { openid, accessToken, refreshToken } = fields;
+        const loginType = fields.loginType || 'WX';
+        const expiresIn = positiveSeconds(fields.expiresIn);
         const { loginBuffer, hostAppId } = await requestLoginBuffer({ openid, accessToken, refreshToken }, timeout);
-        const nickname = await fetchNickname(openid, accessToken, guid, Math.min(timeout, 4000));
+        const nickname = await fetchNickname(openid, accessToken, guid, Math.min(timeout, 4000)) || fields.nickname;
         return {
             provider: 'appstore',
             openid,

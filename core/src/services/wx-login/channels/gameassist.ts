@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 
 import { httpRequest } from './http';
 import { requestLoginBuffer } from './appstore';
-import { SYZS_CHECK_LOGIN_URL, SYZS_REFRESH_URL, requestTokenRefresh } from './credentials';
+import { SYZS_CHECK_LOGIN_URL, SYZS_REFRESH_URL, callbackFields, requestTokenRefresh } from './credentials';
 import type { ChannelCredential, ExchangeContext, OAuthSpec, RefreshContext, ScanChannel } from './types';
 import { ChannelExchangeError } from './types';
 
@@ -12,35 +12,6 @@ const HOST_APP_ID = 'wxd44977328b36e647';
 const CALLBACK_URL = 'https://yybadaccess.3g.qq.com/syzslogin/syzs_oauth';
 const SCOPE = 'snsapi_login,snsapi_runtime_pcsdk';
 const DEFAULT_EXPIRES_IN_SECONDS = 30 * 86400;
-
-interface CallbackCredential {
-    openid: string;
-    accessToken: string;
-    refreshToken: string;
-    loginType: string;
-    scope: string;
-    expiresIn: number;
-    expiresAt: number;
-    nickname: string;
-}
-
-function pick(source: any, ...keys: string[]): string {
-    if (!source || typeof source !== 'object') return '';
-    for (const key of keys) {
-        const value = source[key];
-        if (typeof value === 'string' && value.trim()) return value.trim();
-    }
-    return '';
-}
-
-function pickNumber(source: any, ...keys: string[]): number {
-    if (!source || typeof source !== 'object') return 0;
-    for (const key of keys) {
-        const parsed = Number(source[key]);
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    }
-    return 0;
-}
 
 /** expireTime 可能是绝对时间（秒/毫秒）或相对秒数，统一折算成相对秒。 */
 function toRelativeSeconds(value: number, now: number): number {
@@ -71,33 +42,7 @@ function cookiesFromHtml(html: string): Map<string, string> {
     return out;
 }
 
-function buildCallbackCredential(source: Map<string, string>, json: any, now: number): CallbackCredential {
-    const merged: Record<string, string> = {};
-    for (const [key, value] of source) merged[key] = value;
-    const read = (...keys: string[]) => pick(json, ...keys) || pick(merged, ...keys) || '';
-    const expiresRaw = pickNumber(json, 'expireTime', 'expires_in', 'expiresIn')
-        || Number(pick(merged, 'expiretime', 'expires_in') || 0);
-    const expiresIn = toRelativeSeconds(expiresRaw, now) || DEFAULT_EXPIRES_IN_SECONDS;
-    return {
-        openid: read('openId', 'openid'),
-        accessToken: read('accessToken', 'access_token', 'accesstoken'),
-        refreshToken: read('refreshToken', 'refresh_token', 'refreshtoken'),
-        loginType: read('loginType', 'login_type', 'logintype') || 'WX',
-        scope: read('scope'),
-        expiresIn,
-        expiresAt: now + expiresIn * 1000,
-        nickname: read('nickName', 'nickname', 'nick_name'),
-    };
-}
-
-function assertScope(scope: string): void {
-    if (scope && !scope.includes('snsapi_runtime_pcsdk')) {
-        // 少了运行时授权只能拿到普通登录态，换 loginBuffer 会被服务端以 10002 拒绝。
-        throw new ChannelExchangeError('gameassist', 'oauth_callback', 'missing snsapi_runtime_pcsdk scope');
-    }
-}
-
-/** 腾讯手游助手：当前默认且可用的扫码渠道，支持自动连回。 */
+/** 腾讯手游助手支持自动续期。 */
 export const gameassistChannel: ScanChannel = {
     id: 'gameassist',
     label: '腾讯手游助手',
@@ -135,26 +80,11 @@ export const gameassistChannel: ScanChannel = {
         if (response.status < 200 || response.status >= 400) {
             throw new ChannelExchangeError('gameassist', 'oauth_callback', `HTTP ${response.status}`);
         }
-        const text = response.body.toString('utf8');
-        let json: any = null;
-        if (text.trim().startsWith('{')) {
-            try {
-                json = JSON.parse(text);
-            } catch {
-                json = null;
-            }
-        }
-        const fromHtml = json ? new Map<string, string>() : cookiesFromHtml(text);
-        const host = new URL(CALLBACK_URL).hostname;
-        const fromJar = ctx.jar.entries(host);
-        const credential = buildCallbackCredential(
-            new Map([...fromHtml, ...fromJar]),
-            json,
-            Date.now(),
-        );
-        if (!credential.openid) throw new ChannelExchangeError('gameassist', 'oauth_callback', 'callback did not provide openid');
-        if (!credential.accessToken) throw new ChannelExchangeError('gameassist', 'oauth_callback', 'callback did not provide access token');
-        assertScope(credential.scope);
+        const text = response.body.toString('utf8').trim();
+        const cookies = text.startsWith('{') ? new Map<string, string>() : cookiesFromHtml(text);
+        for (const [key, value] of ctx.jar.entries(new URL(CALLBACK_URL).hostname)) cookies.set(key, value);
+        const credential = callbackFields('gameassist', response.body, cookies, ctx.state);
+        const expiresIn = toRelativeSeconds(credential.expiresIn, Date.now()) || DEFAULT_EXPIRES_IN_SECONDS;
         const { loginBuffer, hostAppId } = await requestLoginBuffer(
             { openid: credential.openid, accessToken: credential.accessToken, refreshToken: credential.refreshToken },
             timeout,
@@ -167,9 +97,9 @@ export const gameassistChannel: ScanChannel = {
             loginBuffer,
             accessToken: credential.accessToken,
             refreshToken: credential.refreshToken,
-            loginType: credential.loginType,
-            expiresAt: credential.expiresAt,
-            expiresIn: credential.expiresIn,
+            loginType: credential.loginType || 'WX',
+            expiresAt: Date.now() + expiresIn * 1000,
+            expiresIn,
             observedAt: Date.now(),
             hostAppId,
             providerData: { scope: credential.scope },

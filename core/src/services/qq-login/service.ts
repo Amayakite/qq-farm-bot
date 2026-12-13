@@ -66,14 +66,40 @@ function napCatErrorMessage(data: any): string {
     }
 }
 
-function normalizeTask(raw: any): QqLoginTask {
-    const task = (raw?.task && typeof raw.task === 'object') ? raw.task : {};
-    const taskId = String(task.id || '').trim();
-    const status = String(task.status || '').trim() as QqLoginTaskStatus;
-    const qrImage = String(task.qrImage || '').trim();
-    const expiresAt = Number(task.expiresAt);
-    if (!taskId)
-        throw new Error('NapCat 返回的登录任务无效');
+function positiveFlag(value: unknown): boolean {
+    return value === true || value === 1 || (typeof value === 'string' && /^(?:true|1)$/i.test(value.trim()));
+}
+
+function responseCode(data: any): string {
+    return typeof data?.code === 'string' ? data.code.trim().toUpperCase() : '';
+}
+
+function taskIdentifier(value: unknown): string {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function taskStatus(raw: unknown): QqLoginTaskStatus {
+    const value = typeof raw === 'string' ? raw.trim().toLowerCase().replace(/[-\s]+/g, '_') : '';
+    switch (value) {
+        case 'pending': return 'waiting_scan';
+        case 'canceled': return 'cancelled';
+        case 'waiting_scan': case 'scanned': case 'confirmed':
+        case 'cancelled': case 'expired': case 'failed': return value;
+        default: throw new Error('NapCat 返回的登录状态无法识别');
+    }
+}
+
+function normalizeTask(raw: any, expectedId?: string): QqLoginTask {
+    const task = raw?.task || {};
+    const ids = [task.id, task.taskId, task.task_id].filter(id => id != null);
+    const taskId = taskIdentifier(ids[0]);
+    if (!taskId || ids.some(id => taskIdentifier(id) !== taskId)
+        || (expectedId && taskId !== expectedId)) throw new Error('NapCat 返回的登录任务无效');
+    const qrImage = [task.qrImage, task.qr_image].find(item => typeof item === 'string' && item.trim())?.trim() || '';
+    // A successful create can contain just an ID and QR. Polls always need an explicit state.
+    const status = !expectedId && qrImage && task.status == null ? 'waiting_scan' : taskStatus(task.status);
+    const expiresAt = Number(task.expiresAt ?? task.expires_at);
     return {
         taskId,
         status,
@@ -88,7 +114,7 @@ async function requestNapCat(settings: LoginSettings, path: string, body: Record
         response = await axios.post(apiUrl(settings.napCatEndpoint, path), body, {
             timeout: REQUEST_TIMEOUT_MS,
             signal,
-            validateStatus: status => status === 200,
+            validateStatus: status => status >= 200 && status < 300,
             headers: {
                 'Content-Type': 'application/json',
                 'X-API-Signature': settings.napCatSignature,
@@ -96,21 +122,28 @@ async function requestNapCat(settings: LoginSettings, path: string, body: Record
         });
     }
     catch (error: any) {
+        // Some adapters preserve the HTTP conflict instead of wrapping it in a 200.
+        const status = error?.response?.status;
+        const code = responseCode(error?.response?.data);
+        if ([409, 429].includes(status) && ['WORKFLOW_BUSY', 'LOGOUT_REQUIRED'].includes(code))
+            throw Object.assign(new Error(napCatErrorMessage(error.response.data)), { code });
+        if (!requireOk && [404, 410].includes(status) && code === 'TASK_EXPIRED')
+            return { ok: false, code };
         if (error?.code === 'ECONNABORTED' || error?.message?.includes('timeout'))
             throw new Error('NapCat 接口请求超时，请检查服务状态');
         throw new Error('无法连接 NapCat 接口，请检查地址和服务状态');
     }
 
     const data = response?.data;
-    if (requireOk && (!data || typeof data !== 'object' || data.ok !== true)) {
-        throw Object.assign(new Error(napCatErrorMessage(data)), { code: data?.code });
+    if (requireOk && !positiveFlag(data?.ok)) {
+        throw Object.assign(new Error(napCatErrorMessage(data)), { code: responseCode(data) });
     }
     return data;
 }
 
 async function createLoginTask(settings: LoginSettings): Promise<QqLoginTask> {
     const task = normalizeTask(await requestNapCat(settings, '/api/qq/login/qrcode', {}));
-    if (!task.qrImage)
+    if (!task.qrImage || !['waiting_scan', 'scanned'].includes(task.status))
         throw new Error('NapCat 未返回新的登录二维码');
     return task;
 }
@@ -123,9 +156,12 @@ async function queryLoginStatus(taskId: string, settings: LoginSettings, signal?
         taskId: id,
         refresh: false,
     }, false, signal);
-    if (data?.ok !== true && !['cancelled', 'expired', 'failed'].includes(data?.task?.status))
+    if (!data?.task && !positiveFlag(data?.ok) && responseCode(data) === 'TASK_EXPIRED')
+        return { taskId: id, status: 'expired', qrImage: '', expiresAt: 0 };
+    const task = normalizeTask(data, id);
+    if (!positiveFlag(data?.ok) && !['cancelled', 'expired', 'failed'].includes(task.status))
         throw new Error(napCatErrorMessage(data));
-    return normalizeTask(data);
+    return task;
 }
 
 async function getMiniappCode(taskId: string, settings: LoginSettings): Promise<QqMiniappLoginResult> {
@@ -136,7 +172,11 @@ async function getMiniappCode(taskId: string, settings: LoginSettings): Promise<
         taskId: id,
         appId: QQ_MINIAPP_APP_ID,
     });
-    const code = String(data?.code || '').trim();
+    if ([data.taskId, data.task_id, data.loginTaskId, data.login_task_id].some(value => value != null && taskIdentifier(value) !== id))
+        throw new Error('NapCat 授权任务不匹配');
+    if (data.status != null && !['success', 'confirmed'].includes(String(data.status).trim().toLowerCase()))
+        throw new Error('NapCat 授权未完成');
+    const code = typeof data.code === 'string' ? data.code.trim() : '';
     if (!code)
         throw new Error('NapCat 未返回小程序授权 Code');
     const nickname = typeof data?.nickname === 'string' ? data.nickname.trim() : '';
@@ -150,7 +190,7 @@ async function cancelLoginTask(taskId: string, settings: LoginSettings): Promise
     const data = await requestNapCat(settings, '/api/qq/logout', {
         taskId: id,
     }, false);
-    if (data?.ok !== true && data?.code !== 'TASK_EXPIRED')
+    if (!positiveFlag(data?.ok) && responseCode(data) !== 'TASK_EXPIRED')
         throw new Error(napCatErrorMessage(data));
 }
 
@@ -161,9 +201,9 @@ function createQqLoginClient() {
         async open() {
             const response = await axios.get(apiUrl(settings.napCatEndpoint, '/api/health'), {
                 timeout: 4000,
-                validateStatus: status => status === 200 || status === 404 || status === 405,
+                validateStatus: status => (status >= 200 && status < 300) || status === 404 || status === 405,
             }).catch(() => { throw new Error('无法检查 QQ 扫码服务状态'); });
-            if (response.data?.workflowBusy === true && response.data?.logoutRecoveryRequired !== true) {
+            if (positiveFlag(response.data?.workflowBusy) && !positiveFlag(response.data?.logoutRecoveryRequired)) {
                 throw Object.assign(new Error('QQ 扫码通道正在使用'), { code: 'WORKFLOW_BUSY' });
             }
             return createLoginTask(settings);

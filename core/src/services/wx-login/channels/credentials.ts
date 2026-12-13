@@ -2,6 +2,8 @@ export {};
 
 import crypto from 'node:crypto';
 import { httpRequest, numericCode, parseJson } from './http';
+import { ChannelExchangeError } from './types';
+import type { ChannelId } from './types';
 
 const YYB_HOST = 'https://yybadaccess.3g.qq.com';
 export const YYB_LOGIN_BUFFER_URL = `${YYB_HOST}/pc_yyb_auth/pcyyb_get_wx_login_buffer_auth`;
@@ -53,18 +55,87 @@ export interface TokenResponse {
     expiresIn: number;
 }
 
+// Some callbacks serialize user_info as JSON inside the outer JSON response.
+// Resolve aliases per field, rejecting conflicting identities across sources.
+function userFields(data: any, cookies: Map<string, string> = new Map()) {
+    const sources = [data, data?.user_info, data?.userInfo, Object.fromEntries(cookies)].map(value => {
+        if (typeof value === 'string' && value.trim()) {
+            try { value = JSON.parse(value); }
+            catch { throw new Error('微信授权信息格式无效'); }
+        }
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    });
+    const ids = new Set<string>();
+    for (const source of sources) {
+        for (const key of ['openid', 'open_id', 'openId']) {
+            const id = source[key];
+            if (id == null || id === '') continue;
+            if (typeof id !== 'string' || !id.trim()) throw new Error('微信授权身份无效');
+            ids.add(id.trim());
+        }
+    }
+    if (ids.size > 1) throw new Error('微信授权身份不匹配');
+    const read = (...keys: string[]) => sources.map(source => firstString(source, ...keys)).find(Boolean) || '';
+    return {
+        openid: read('openid', 'open_id', 'openId'),
+        accessToken: read('access_token', 'accessToken', 'accesstoken'),
+        refreshToken: read('refresh_token', 'refreshToken', 'refreshtoken'),
+        loginType: read('login_type', 'loginType', 'logintype'),
+        nickname: read('nick_name', 'nickName', 'nickname'),
+        scope: read('scope'),
+        expiresIn: sources.map(source => firstInt(source, 'expires_in', 'expiresIn', 'expireTime', 'expiretime')).find(Boolean) || 0,
+    };
+}
+
+export function callbackFields(channel: ChannelId, body: Buffer, cookies: Map<string, string>, state: string) {
+    const text = body.toString('utf8').trim();
+    let data: Record<string, unknown> = {};
+    if (text.startsWith('{')) {
+        try { data = JSON.parse(text); }
+        catch { throw new ChannelExchangeError(channel, 'oauth_callback', 'invalid callback JSON'); }
+        const returnedState = Number.isSafeInteger(data.state) ? String(data.state) : data.state;
+        if (returnedState != null && returnedState !== state)
+            throw new ChannelExchangeError(channel, 'oauth_callback', 'state is invalid');
+        if (['code', 'errcode'].some(key => Object.hasOwn(data, key) && numericCode(data[key]) !== 0))
+            throw new ChannelExchangeError(channel, 'oauth_callback', 'callback rejected');
+    }
+    const fields = userFields(data, cookies);
+    if (channel === 'gameassist' && fields.scope) {
+        const scopes = fields.scope.replace(/%2c|%20/gi, ',').split(/[,\s+]+/);
+        if (!scopes.includes('snsapi_runtime_pcsdk'))
+            throw new ChannelExchangeError(channel, 'oauth_callback', 'missing snsapi_runtime_pcsdk scope');
+    }
+    if (!fields.openid) throw new ChannelExchangeError(channel, 'oauth_callback', 'callback did not provide openid');
+    if (!fields.accessToken) throw new ChannelExchangeError(channel, 'oauth_callback', 'callback did not provide access token');
+    return fields;
+}
+
+export function loginBufferValue(data: any): string {
+    // During migrations an empty legacy object can accompany the populated alias.
+    const values = new Set<string>();
+    for (const ext of [data?.ext_info, data?.extInfo]) {
+        for (const list of [ext?.list_s, ext?.listS]) {
+            for (const slot of [list?.login_buffer, list?.loginBuffer]) {
+                const first = Array.isArray(slot?.value) ? slot.value[0] : slot?.value;
+                if (typeof first === 'string' && first.trim()) values.add(first.trim());
+            }
+        }
+    }
+    return values.size === 1 ? [...values][0] : '';
+}
+
 /** 刷新 / check_login 的回包解析：同时兼容 snake_case 与 syzs 的 camelCase。 */
 export function parseTokenResponse(data: any): TokenResponse {
-    const info = data?.user_info || data?.userInfo || {};
-    const expiresIn = firstInt(info, 'expires_in', 'expiresIn');
+    const code = numericCode(data?.code);
+    const info = userFields(code === 0 ? data : null);
     return {
-        code: numericCode(data?.code),
+        code,
         message: String(data?.msg || data?.message || '').slice(0, 200),
-        accessToken: firstString(info, 'access_token', 'accessToken'),
-        refreshToken: firstString(info, 'refresh_token', 'refreshToken'),
-        openid: firstString(info, 'open_id', 'openId', 'openid'),
-        loginType: firstString(info, 'login_type', 'loginType'),
-        expiresIn: expiresIn > 0 ? expiresIn : 7200,
+        accessToken: info.accessToken,
+        refreshToken: info.refreshToken,
+        openid: info.openid,
+        loginType: info.loginType,
+        expiresIn: info.expiresIn || 7200,
     };
 }
 

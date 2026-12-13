@@ -81,6 +81,20 @@ test('prefers the fresh QR from RefreshQRcode and ignores the prior value', asyn
   assert.equal(reader.health().qrReadiness, 'ready');
 });
 
+test('an empty legacy field does not hide a fresh QR and trigger recovery', async () => {
+  const calls = [];
+  const reader = createQrReadiness({
+    async call(path) {
+      calls.push(path);
+      if (path.endsWith('CheckLoginStatus')) return { ...offline, qrcodeurl: '', qrCodeUrl: 'old' };
+      if (path.endsWith('RefreshQRcode')) return { qrcodeurl: ' ', qrCode: false, qr_url: ' new ' };
+      throw new Error('Unexpected recovery');
+    },
+  });
+  assert.equal(await reader.open(), 'new');
+  assert.equal(calls.length, 2);
+});
+
 test('restarts a confirmed offline worker once and returns only a proven new QR', async () => {
   let now = 0;
   let restarted = false;

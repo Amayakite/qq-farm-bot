@@ -3,7 +3,7 @@ import { ChannelExchangeError } from './types';
 
 // The subscription gateway replies with this literal instead of echoing the ping.
 // Each connection belongs to exactly one registration and sends only one ping.
-const GATEWAY_PONG = Buffer.from('this is a pong from me');
+const GATEWAY_PONG = 'this is a pong from me';
 
 export class GuidRegistrationError extends ChannelExchangeError {
     constructor(readonly reason: 'timeout' | 'unexpected_pong' | 'connection' | 'closed' | 'cancelled') {
@@ -36,7 +36,7 @@ export function wsPing(url: string, payload: string, timeoutMs: number, signal?:
         socket.once('open', () => {
             if (settled) return;
             socket.once('pong', data => {
-                if (GATEWAY_PONG.equals(data) || expected.equals(data)) finish();
+                if (expected.equals(data) || data.toString('utf8').trim().toLowerCase() === GATEWAY_PONG) finish();
                 else finish('unexpected_pong');
             });
             try {

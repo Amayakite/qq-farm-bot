@@ -68,6 +68,15 @@ test('应用宝固定 PONG 可出码，并发请求使用各自的连接、GUID 
     assert.equal(b.terminations, 1);
 });
 
+test('已知网关应答忽略前后空白和大小写', async () => {
+    const pending = registerAppStoreGuid('test');
+    const socket = sockets.at(-1);
+    socket.emit('open');
+    socket.emit('pong', Buffer.from(' This is a PONG from me\r\n'));
+    await pending;
+    assert.equal(socket.terminations, 1);
+});
+
 test('拒绝未知应答，普通消息不能当作 PONG，失败后不复用连接', async () => {
     const pending = appstoreChannel.buildOAuth();
     const socket = sockets.at(-1);

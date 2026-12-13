@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { getNativeWxLoginCode } from './native-protocol';
-import { CookieJar } from './channels/http';
+import { CookieJar, numericCode } from './channels/http';
+import { loginBufferValue, parseTokenResponse } from './channels/credentials';
 import { getChannel, isChannelAvailable } from './channels/registry';
 import type { ChannelCredential, ChannelId, ScanChannel } from './channels/types';
 import { ChannelExchangeError } from './channels/types';
@@ -228,6 +229,28 @@ async function fetchUserInfo(
     return JSON.parse(response.body.toString('utf8'));
 }
 
+// The OAuth poll endpoint returns either JS assignments or a JSON object.
+// Read only complete known fields. Never evaluate a response as JavaScript.
+function pollFields(raw: string): { status: number | null; code?: string } {
+    const body = raw.trim();
+    if (body.startsWith('{')) {
+        let parsed: any;
+        try { parsed = JSON.parse(body); }
+        catch { throw new Error('Unrecognized WeChat QR polling response'); }
+        return { status: numericCode(parsed?.wx_errcode), code: parsed?.wx_code };
+    }
+    const values = new Map<string, string>();
+    for (const line of body.split(/[;\r\n]+/)) {
+        const match = /^\s*(?:window\s*\.\s*)?(wx_errcode|wx_code)\s*=\s*(?:(["'])([^"']*)\2|(\d+))\s*$/.exec(line);
+        if (!match) continue;
+        const [, field, , quoted, number] = match;
+        if (values.has(field) || (field === 'wx_code' && quoted == null))
+            throw new Error('Ambiguous WeChat QR polling response');
+        values.set(field, quoted ?? number);
+    }
+    return { status: numericCode(values.get('wx_errcode')), code: values.get('wx_code') };
+}
+
 export class WxLoginService {
     async createQrSession(channelId: ChannelId = 'appstore', signal?: AbortSignal): Promise<{ session: WxLoginSession; qr: Buffer }> {
         const cookies = new Map<string, string>();
@@ -237,7 +260,7 @@ export class WxLoginService {
         signal?.throwIfAborted();
         const page = await request(spec.url, cookies, {}, undefined, signal);
         if (page.status < 200 || page.status >= 300) throw new Error(`Unable to create WeChat QR session (HTTP ${page.status})`);
-        const uuid = /\/connect\/qrcode\/([^"'>\s]+)/.exec(page.body.toString('utf8'))?.[1];
+        const uuid = /\/connect\/qrcode\/([^"'<>?#/\s]+)/.exec(page.body.toString('utf8'))?.[1];
         if (!uuid) throw new Error('Unable to parse the WeChat QR session');
         const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies, {}, undefined, signal);
         if (qr.status < 200 || qr.status >= 300) throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
@@ -249,16 +272,15 @@ export class WxLoginService {
         const params = new URLSearchParams({ uuid: session.uuid, _: String(Date.now()) });
         const response = await request(`${QR_POLL_URL}?${params}`, session.cookies, {}, 35_000, signal);
         if (response.status < 200 || response.status >= 300) throw new Error(`WeChat QR polling failed (HTTP ${response.status})`);
-        const body = response.body.toString('utf8');
-        const errcode = /wx_errcode\s*=\s*(\d+)/.exec(body)?.[1];
-        if (errcode === '408') return 'waiting';
-        if (errcode === '404') return 'scanned';
-        if (errcode === '403') return 'cancelled';
-        if (errcode === '402') return 'expired';
-        if (errcode === '405') {
-            const code = /wx_code\s*=\s*'([^']+)'/.exec(body)?.[1];
-            if (!code) throw new Error('WeChat authorization response did not include a code');
-            session.oauthCode = code;
+        const { status, code } = pollFields(response.body.toString('utf8'));
+        if (status === 408) return 'waiting';
+        if (status === 404) return 'scanned';
+        if (status === 403) return 'cancelled';
+        if (status === 402) return 'expired';
+        if (status === 405) {
+            if (typeof code !== 'string' || !code.trim() || /[\s\x00-\x1f]/.test(code.trim()))
+                throw new Error('WeChat authorization response did not include a code');
+            session.oauthCode = code.trim();
             return 'authorized';
         }
         throw new Error('Unrecognized WeChat QR polling response');
@@ -297,7 +319,7 @@ export class WxLoginService {
         });
         if (response.status < 200 || response.status >= 300) throw new Error(`Unable to obtain WeChat login buffer (HTTP ${response.status})`);
         const data = JSON.parse(response.body.toString('utf8'));
-        const loginBuffer = data?.code === 0 ? data?.ext_info?.list_s?.login_buffer?.value?.[0] : '';
+        const loginBuffer = numericCode(data?.code) === 0 ? loginBufferValue(data) : '';
         if (typeof loginBuffer !== 'string' || !loginBuffer) throw new Error('WeChat login buffer response is invalid');
         let userInfoNickname: string | undefined;
         try {
@@ -353,16 +375,16 @@ export class WxLoginService {
             } });
             if (response.status < 200 || response.status >= 300) throw new Error(`微信授权服务请求失败 (HTTP ${response.status})`);
             const data = JSON.parse(response.body.toString('utf8'));
-            if (data?.code !== 0) throw new Error(`微信授权服务拒绝请求 (code=${Number(data?.code) || 0})`);
+            const code = numericCode(data?.code);
+            if (code !== 0) throw new Error(`微信授权服务拒绝请求 (code=${code ?? 'unknown'})`);
             return data;
         };
         const body = JSON.stringify({ userInfo: { openId: credentials.openid, refreshToken: credentials.refreshToken, accessToken: credentials.accessToken, loginType: 'WX' } });
         const rotated = await signedPost(REFRESH_TOKEN_URL, body, new Map());
-        const info = rotated?.user_info || rotated?.userInfo || {};
-        const returnedOpenid = String(info.openid || info.open_id || info.openId || '');
-        if (returnedOpenid && returnedOpenid !== credentials.openid) throw new Error('微信授权身份不匹配');
-        const accessToken = String(info.access_token || info.accessToken || '');
-        const refreshToken = String(info.refresh_token || info.refreshToken || credentials.refreshToken);
+        const info = parseTokenResponse(rotated);
+        if (info.openid && info.openid !== credentials.openid) throw new Error('微信授权身份不匹配');
+        const accessToken = info.accessToken;
+        const refreshToken = info.refreshToken || credentials.refreshToken;
         if (!accessToken) throw new Error('微信授权服务未返回新凭据');
         const next = { ...credentials, accessToken, refreshToken };
         onRotated(next);
@@ -370,7 +392,7 @@ export class WxLoginService {
         const bufferBody = JSON.stringify({ extInfo: { listS: { unionid: { value: [credentials.openid] }, user_id: { value: [credentials.openid] }, access_token: { value: [accessToken] } }, listI: { user_type: { value: [0] } } } });
         try {
             const response = await signedPost(LOGIN_BUFFER_URL, bufferBody, cookies);
-            const loginBuffer = response?.ext_info?.list_s?.login_buffer?.value?.[0] || response?.extInfo?.listS?.loginBuffer?.value?.[0];
+            const loginBuffer = loginBufferValue(response);
             if (typeof loginBuffer !== 'string' || !loginBuffer) throw new Error('微信授权服务未返回登录凭据');
             return { ...next, loginBuffer };
         } catch (error: any) {
