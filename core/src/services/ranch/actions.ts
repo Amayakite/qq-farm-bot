@@ -409,6 +409,7 @@ async function operate(action: string, input: any = {}, feedStage?: RanchFeedSta
             if (action === 'claimDailyShare') {
                 const claimed = await require('./daily-share').claim();
                 rewards = claimed.rewards;
+                if (claimed.skipped) completed = 0;
                 reply = { alreadyClaimed: claimed.skipped };
             } else if (action === 'claimIllustrated') {
                 const claimed = await require('./book').claimBook(plan.bookClaim);

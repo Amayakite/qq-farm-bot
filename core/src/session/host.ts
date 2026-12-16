@@ -241,7 +241,17 @@ async function main() {
         socket.on('error', () => socket.destroy());
         socket.once('close', () => { peer.session?.unbind(peer); peers.delete(peer); });
     });
-    server.listen(endpoint, () => { if (process.platform !== 'win32') fs.chmodSync(endpoint, 0o600); });
+    if (process.platform === 'win32') {
+        server.listen(endpoint);
+    } else {
+        // Unix 套接字在 bind 时就会出现在文件系统中。仅在 listening 回调里 chmod 会短暂继承默认权限。
+        const previousMask = process.umask(0o177);
+        try {
+            server.listen(endpoint, () => fs.chmodSync(endpoint, 0o600));
+        } finally {
+            process.umask(previousMask);
+        }
+    }
     const shutdown = async () => {
         server.close();
         for (const peer of peers) peer.socket.destroy();

@@ -13,6 +13,19 @@ test('session host transfers only the matching account session after backend res
     const socket = path.join(dir, 'host.sock');
     const preload = path.join(dir, 'gateway-stub.cjs');
     fs.writeFileSync(preload, `
+      // Observe permissions immediately after bind, before Node runs the listening callback.
+      const fs = require('node:fs');
+      const net = require('node:net');
+      const listen = net.Server.prototype.listen;
+      process.umask(0o022);
+      net.Server.prototype.listen = function (...args) {
+        const result = listen.apply(this, args);
+        if (args[0] === process.env.FARM_SESSION_SOCKET && process.platform === 'linux') {
+          const mode = fs.statSync(args[0]).mode & 0o777;
+          fs.writeFileSync(args[0] + '.bind-mode', String(mode));
+        }
+        return result;
+      };
       const Module = require('node:module');
       const { EventEmitter } = require('node:events');
       const original = Module._load;
@@ -44,11 +57,14 @@ test('session host transfers only the matching account session after backend res
         }
         fs.rmSync(dir, { recursive: true, force: true });
     });
-    for (let i = 0; !fs.existsSync(socket) && i < 100; i++) {
+    const ready = process.platform === 'linux' ? socket + '.bind-mode' : socket;
+    for (let i = 0; !fs.existsSync(ready) && i < 100; i++) {
         if (host.exitCode !== null) throw new Error(`Host exited: ${stderr}`);
         await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.ok(fs.existsSync(socket), 'host must expose its local socket');
+    if (process.platform === 'linux')
+        assert.equal(Number(fs.readFileSync(ready, 'utf8')), 0o600, 'socket must be private at bind time');
     assert.equal(fs.statSync(socket).mode & 0o777, 0o600);
     const { SessionClient, accountSessionKey, findAccountSession } = require('../dist/session/ipc');
     const setWriter = id => {
