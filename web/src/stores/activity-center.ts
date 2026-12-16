@@ -19,7 +19,7 @@ export interface ActivityDirectoryItemDto {
   instanceId?: string | null
   type?: string
   rules?: ActivityRulesDto
-  rulesSource?: 'activity' | 'group' | 'child'
+  rulesSource?: 'activity' | 'group' | 'child' | 'supplement'
   gameplayKey: ActivityGameplayKey | null
   gameplayTargets: ActivityTabKey[]
   detailTarget: ActivityTabKey | null
@@ -916,7 +916,7 @@ export function normalizeActivityDirectory(value: unknown): ActivityDirectoryIte
     const type = text(entry.type, entry.typeCode, entry.type_code)
     const rules = normalizeRules(entry.rules)
     const source = text(entry.rulesSource, entry.rules_source)
-    const rulesSource: ActivityDirectoryItemDto['rulesSource'] = source === 'group' || source === 'child' ? source : 'activity'
+    const rulesSource: ActivityDirectoryItemDto['rulesSource'] = source === 'group' || source === 'child' || source === 'supplement' ? source : 'activity'
     return {
       id,
       activityIds,

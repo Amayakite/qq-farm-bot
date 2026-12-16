@@ -150,3 +150,24 @@ test('同一目录中秒和毫秒时间统一为秒，避免活动误判为未�
     assert.equal(rows[0].beginTime, 1796954400);
     assert.equal(rows[0].endTime, 1799000000);
 });
+
+test('仅有场景列表的新活动也能展示时间和说明，但不按重名激活玩法、不注入卖出条件', () => {
+    const windows = windowMap('2026111801', '820');
+    const entries = [
+        { activity: { activity_id: 810, name: '故友重逢', begin_time: 10, end_time: 50, extra: '本期活动说明' }, secret: '私有信息' },
+        { activity: { activity_id: 811, name: '缺少时间' } },
+        { activity: { activity_id: 812, name: '无效时间', begin_time: 30, end_time: 20 } },
+        { activity: { activity_id: 813, name: '没有时间的分组' }, children: [{ activity: { activity_id: 814, name: '单独子项', begin_time: 1 } }] },
+        { activity: { activity_id: 819, name: '已有子项', begin_time: 3 }, children: [{ activity: { activity_id: 820, name: '已有入口', begin_time: 3 } }] },
+    ];
+    const rows = directoryWindowsFromList(windows, entries, 30);
+    assert.deepEqual(rows.map(row => row.id), ['2026111801', '820', '810', '814']);
+    assert.deepEqual([...windows.keys()], ['2026111801', '820']);
+    const directory = buildActivityDirectory(rows);
+    const added = directory.find(row => row.id === '810');
+    assert.equal(added.gameplayKey, null);
+    assert.equal(added.startTime, 10);
+    assert.equal(added.endTime, 50);
+    assert.equal(added.rules.paragraphs[0], '本期活动说明');
+    assert.doesNotMatch(JSON.stringify(directory), /私有信息/);
+});

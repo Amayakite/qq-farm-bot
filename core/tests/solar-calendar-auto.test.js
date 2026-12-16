@@ -243,7 +243,7 @@ test('官方没标注答案的节令只记一行跳过，一个写请求都不�
     assert.equal(h.calls.length, 0, '没有标注就等于没有可自动化的固定选法，猜答案不在范围内');
     assert.equal(h.skipLogs().length, 1);
     assert.equal(h.skipLogs()[0].meta.action, 'answer_quiz');
-    assert.ok(h.skipLogs()[0].message.includes('重阳、霜降 的官方配置还没标注正确答案'));
+    assert.ok(h.skipLogs()[0].message.includes('重阳、霜降 的题库还没标注正确答案'));
 });
 
 test('有标注但今天不该答（已答对领过、今天已答错）时不发写请求', async () => {
@@ -274,7 +274,7 @@ test('服务端把标注的答案判错了就记一条错误，不重试也不�
     await h.automation.runSolarCalendarAutomation(QUIZ);
     assert.equal(h.calls.length, 1);
     assert.equal(h.errorLogs().length, 1);
-    assert.ok(h.errorLogs()[0].message.includes('官方标注与服务端判定不一致'));
+    assert.ok(h.errorLogs()[0].message.includes('题库标注与服务端判定不一致'));
 });
 
 test('答题排在季度领取之前，三步一起排队跑、最多一个请求在飞', async () => {
@@ -312,4 +312,12 @@ test('答题写请求失败只记这一条错误，绝不自己重试', async ()
 
 test('检查间隔是半小时，和奶茶一致', () => {
     assert.equal(SOLAR_CALENDAR_CHECK_INTERVAL_MS, 30 * 60 * 1000);
+});
+
+test('节令自动答题携带实际读取的补充题库版本', async () => {
+    const open = calendar([quizEvent(401, '重阳', { quizVersion: 'version-a' })]);
+    const h = harness({ state: open, operate: () => ({ correct: true, rewards: [] }) });
+    await h.automation.runSolarCalendarAutomation(QUIZ);
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.calls[0].input.expectedQuizVersion, 'version-a');
 });

@@ -29,6 +29,9 @@ const now = computed(() => Number(data.value?.serverTime || 0) + (tick.value - r
 const season = computed(() => data.value?.seasons.find((v: any) => v.id === seasonId.value))
 const events = computed<any[]>(() => visibleEvents(data.value?.events || [], season.value, data.value?.seasons || []))
 const question = computed(() => data.value?.events.find((v: any) => v.id === questionId.value))
+watch([() => question.value?.question, () => question.value?.quizVersion], () => {
+  answer.value = null
+}, { flush: 'sync' })
 const nextBoundary = computed(() => {
   const snapshotTime = Number(data.value?.serverTime || 0)
   const times = (data.value?.events || []).flatMap((event: any) => [event.startTime, event.endTime + 1])
@@ -166,7 +169,10 @@ onUnmounted(() => sequence++)
 <template>
   <div class="solar">
     <header class="page-toolbar">
-      <span class="text-sm text-gray-500">按当前账号读取节令进度</span>
+      <RouterLink class="section-link" to="/activity">
+        <span class="i-carbon-chevron-left" aria-hidden="true" />
+        活动中心
+      </RouterLink>
       <NButton :loading="busy" :disabled="!currentAccountId || !connected" @click="request()">
         <template #icon>
           <span class="i-carbon-renew" />
@@ -186,7 +192,7 @@ onUnmounted(() => sequence++)
     </div>
 
     <template v-if="data">
-      <nav class="season-tabs" aria-label="节令季度">
+      <nav v-if="data.seasons.length > 1" class="season-tabs" aria-label="节令季度">
         <button
           v-for="entry in data.seasons"
           :key="entry.id"
@@ -225,7 +231,6 @@ onUnmounted(() => sequence++)
             <span class="leaf__month">{{ leaf(event).month }}</span>
             <b class="leaf__day">{{ leaf(event).day }}</b>
             <span class="leaf__until">{{ leaf(event).until }}</span>
-            <span v-if="phase(event) === 'done'" class="leaf__check"><span class="i-carbon-checkmark" /></span>
           </div>
 
           <div class="term__body">
@@ -245,7 +250,8 @@ onUnmounted(() => sequence++)
               <span class="chips">
                 <span v-for="item in event.rewards" :key="item.id" class="chip" :title="`${item.name} ×${item.count}`"><CommerceItemImage :src="item.image" :alt="item.name" size="sm" /><b>{{ item.count }}</b></span>
               </span>
-              <NButton size="small" :type="available(event) ? 'primary' : 'default'" :disabled="!available(event)" @click="request('claim', { id: event.id })">
+              <span v-if="event.directClaimed" class="received">已领取</span>
+              <NButton v-else size="small" :type="available(event) ? 'primary' : 'default'" :disabled="!available(event)" @click="request('claim', { id: event.id })">
                 {{ stateText(event) }}
               </NButton>
             </div>
@@ -254,7 +260,8 @@ onUnmounted(() => sequence++)
               <span class="chips">
                 <span v-for="item in event.questionRewards" :key="item.id" class="chip" :title="`${item.name} ×${item.count}`"><CommerceItemImage :src="item.image" :alt="item.name" size="sm" /><b>{{ item.count }}</b></span>
               </span>
-              <NButton size="small" :type="available(event, true) ? 'primary' : 'default'" secondary :disabled="!available(event, true)" @click="openQuestion(event)">
+              <span v-if="event.quizClaimed" class="received">已领取</span>
+              <NButton v-else size="small" :type="available(event, true) ? 'primary' : 'default'" secondary :disabled="!available(event, true)" @click="openQuestion(event)">
                 {{ stateText(event, true) }}
               </NButton>
             </div>
@@ -287,7 +294,7 @@ onUnmounted(() => sequence++)
           </div>
         </div>
         <template #footer>
-          <NButton block type="primary" :loading="busy" :disabled="answer === null || !available(question, true)" @click="request('answer', { id: question.id, optionIndex: answer, expectedQuestion: question.question })">
+          <NButton block type="primary" :loading="busy" :disabled="answer === null || !available(question, true)" @click="request('answer', { id: question.id, optionIndex: answer, expectedQuestion: question.question, expectedQuizVersion: question.quizVersion })">
             提交答案
           </NButton>
         </template>
@@ -307,26 +314,6 @@ onUnmounted(() => sequence++)
   container-type: inline-size;
 }
 
-/* 页头 */
-.solar-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 4px 2px 18px;
-  border-bottom: 1px solid var(--ui-border);
-}
-.solar-head p {
-  margin: 0 0 4px;
-  color: var(--ui-primary);
-  font-size: 12px;
-  font-weight: var(--fw-600);
-}
-.solar-head h1 {
-  margin: 0;
-  font-size: 26px;
-  line-height: 1.2;
-}
 .solar-empty {
   display: flex;
   flex-direction: column;
@@ -510,19 +497,6 @@ onUnmounted(() => sequence++)
   font-size: 11px;
   white-space: nowrap;
 }
-.leaf__check {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 14px;
-  height: 14px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  color: var(--ui-primary);
-  background: var(--ui-surface-strong);
-  font-size: 10px;
-}
 .term--upcoming .leaf__month {
   background: #9aa79e;
 }
@@ -632,6 +606,12 @@ onUnmounted(() => sequence++)
   width: 30px;
   height: 30px;
   border-radius: 7px;
+}
+.reward-line .received {
+  align-self: center;
+  color: var(--ui-muted);
+  font-size: 13px;
+  text-align: right;
 }
 .reward-line :deep(.n-button) {
   min-width: 96px;
@@ -781,9 +761,6 @@ onUnmounted(() => sequence++)
 }
 
 @media (max-width: 600px) {
-  .solar-head h1 {
-    font-size: 22px;
-  }
   .season-bar {
     padding: 12px 14px;
   }
@@ -823,6 +800,12 @@ onUnmounted(() => sequence++)
   }
   .reward-line .line-label {
     grid-column: 1 / -1;
+  }
+  .reward-line:has(.received) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .reward-line:has(.received) .line-label {
+    grid-column: auto;
   }
   .reward-line :deep(.n-button) {
     min-width: 88px;

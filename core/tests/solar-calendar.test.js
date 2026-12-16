@@ -137,3 +137,131 @@ test('calendar only claims configured, unclaimed season rewards', async () => {
     await assert.rejects(h.service.operateSolarCalendar('season', { id: 4 }));
     await assert.rejects(h.service.operateSolarCalendar('unknown', { id: 4 }));
 });
+
+function supplementFiles(t) {
+    const fs = require('node:fs');
+    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'calendar-test-'));
+    const previous = process.env.FARM_DATA_DIR;
+    process.env.FARM_DATA_DIR = root;
+    t.after(() => {
+        if (previous === undefined) delete process.env.FARM_DATA_DIR;
+        else process.env.FARM_DATA_DIR = previous;
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+    fs.mkdirSync(path.join(root, 'activity-data'));
+    const file = path.join(root, 'activity-data', 'supplement.json');
+    return {
+        put(data) {
+            fs.writeFileSync(file + '.tmp', typeof data === 'string' ? data : JSON.stringify(data));
+            fs.renameSync(file + '.tmp', file);
+        },
+        remove: () => fs.unlinkSync(file),
+        file, root,
+    };
+}
+
+test('增量题库改动即时生效，只使用当前账号下发的节令、季度和开放状态', async (t) => {
+    const files = supplementFiles(t);
+    const h = harness();
+    const read = async () => h.service.getSolarCalendar();
+    assert.equal((await read()).events[0].name, '重阳');
+    h.event.id = 701;
+    files.put({
+        events: [
+            { id: '701', name: '新节令', question: '当季是哪种水果？', answer: 'A.甲;B.乙', answer_index: 1, help: '活动期间每日可答题', cookie: '私有信息' },
+            { id: 702, name: '本账号未开放', canClaim: true },
+        ],
+        seasons: [{ id: 4, name: '新季度', year: '2027', event_ids: [702] }],
+    });
+    const state = await read();
+    assert.deepEqual(state.events.map(row => row.name), ['新节令']);
+    assert.deepEqual(state.events[0].rules, ['活动期间每日可答题']);
+    assert.equal(state.events[0].answerIndex, 1);
+    assert.equal(state.seasons[0].name, '新季度');
+    assert.deepEqual(state.seasons[0].eventIds, [401]);
+    assert.doesNotMatch(JSON.stringify(state), /私有信息|cookie|本账号未开放/);
+    h.event.window_status = 1;
+    const locked = await read();
+    assert.equal(locked.events[0].canAnswer, false);
+    assert.equal(locked.events[0].canClaim, false);
+    assert.equal(h.writes.length, 0);
+    files.remove();
+    assert.equal((await read()).events[0].question, '');
+});
+
+test('同题换序、内置题替换与撤回时旧选择失效，刷新后仅提交新的选项编号', async (t) => {
+    const files = supplementFiles(t);
+    const h = harness();
+    const read = async () => (await h.service.getSolarCalendar()).events[0];
+    const input = event => ({ id: event.id, optionIndex: 0, expectedQuestion: event.question, expectedQuizVersion: event.quizVersion });
+    const builtin = await read();
+    const base = { id: 401, name: '重阳', question: builtin.question };
+    files.put({ events: [{ ...base, answer: 'A.甲;B.乙', answer_index: 0 }] });
+    const before = await read();
+    assert.ok(before.quizVersion);
+    await assert.rejects(h.service.operateSolarCalendar('answer', input(builtin)), /题目已变化/);
+    files.put({ events: [{ ...base, answer: 'A.乙;B.甲', answer_index: 1 }] });
+    const after = await read();
+    assert.notEqual(before.quizVersion, after.quizVersion);
+    await assert.rejects(h.service.operateSolarCalendar('answer', input(before)), /题目已变化/);
+    files.remove();
+    await assert.rejects(h.service.operateSolarCalendar('answer', input(after)), /题目已变化/);
+    assert.equal(h.writes.length, 0);
+    files.put({ events: [{ ...base, answer: 'A.乙;B.甲', answer_index: 0 }] });
+    await h.service.operateSolarCalendar('answer', input(await read()));
+    assert.deepEqual(h.writes, [{ method: 'AnswerSolarTerms', request: { id: 401, option_index: 0 } }]);
+});
+
+test('损坏、超限、重复编号与软链接不覆盖有效资料，错误答案索引仅允许手选', async (t) => {
+    const files = supplementFiles(t);
+    const h = harness();
+    const read = async () => (await h.service.getSolarCalendar()).events[0];
+    const row = { id: 401, name: '有效资料', question: '应选哪一项？', answer: 'A.甲;B.乙', answer_index: 4 };
+    files.put({ events: [row] });
+    assert.equal((await read()).answerIndex, null);
+    assert.equal((await read()).canAnswer, true);
+    const warns = [];
+    t.mock.method(console, 'warn', value => warns.push(value));
+    for (const invalid of ['{损坏资料', 'x'.repeat(256 * 1024 + 1), { events: [row, row] }, { events: [{ id: 401, name: '已损坏', question: '没有选项' }] }]) {
+        files.put(invalid);
+        assert.equal((await read()).name, row.name);
+        assert.equal((await read()).name, row.name);
+    }
+    assert.equal(warns.length, 4);
+    assert.doesNotMatch(JSON.stringify(warns), /损坏资料|已损坏/);
+    files.remove();
+    const fs = require('node:fs');
+    fs.writeFileSync(path.join(files.root, 'outside.json'), JSON.stringify({ events: [{ id: 401, name: '无效资料' }] }));
+    fs.symlinkSync(path.join(files.root, 'outside.json'), files.file);
+    assert.equal((await read()).name, row.name);
+    files.remove();
+    assert.equal((await read()).name, '重阳');
+});
+
+test('按农牧场分别补充缺失说明，不能覆盖官方内容或添加入口与操作', t => {
+    const files = supplementFiles(t);
+    const { withSupplementalRules } = require('../dist/services/activity-center/supplement');
+    const current = [{ id: '321', gameplayKey: null, endTime: 20 }];
+    files.put({
+        farm: [
+            { id: '321', title: '说明', paragraphs: ['农场说明', '秘密 token=私有信息'], gameplayKey: 'friend-recall', endTime: 888, secret: '私有信息' },
+            { id: 777, paragraphs: ['其他账号的活动'] },
+        ],
+        ranch: [{ id: 321, paragraphs: ['牧场说明'] }],
+    });
+    const farm = withSupplementalRules(current, 'farm');
+    assert.equal(farm.length, 1);
+    assert.equal(farm[0].gameplayKey, null);
+    assert.equal(farm[0].endTime, 20);
+    assert.equal(farm[0].rulesSource, 'supplement');
+    assert.deepEqual(farm[0].rules.paragraphs, ['农场说明']);
+    assert.deepEqual(withSupplementalRules(current, 'ranch')[0].rules.paragraphs, ['牧场说明']);
+    assert.doesNotMatch(JSON.stringify(farm), /私有信息|其他账号/);
+    farm[0].rules.paragraphs[0] = '临时文案';
+    assert.equal(withSupplementalRules(current, 'farm')[0].rules.paragraphs[0], '农场说明');
+    assert.equal(current[0].rules, undefined);
+    const original = [{ id: '321', rules: { paragraphs: ['游戏说明'] }, rulesSource: 'activity' }];
+    assert.deepEqual(withSupplementalRules(original, 'farm'), original);
+    files.remove();
+    assert.deepEqual(withSupplementalRules(current, 'farm'), current);
+});

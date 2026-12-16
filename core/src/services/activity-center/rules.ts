@@ -4,7 +4,7 @@ const MAX_LINES = 8;
 const MAX_CHARS = 200;
 const MAX_BYTES = 64 * 1024;
 
-interface Rules {
+export interface Rules {
     title: string;
     paragraphs: string[];
 }

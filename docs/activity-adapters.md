@@ -17,6 +17,31 @@
 - [活动说明](https://github.com/coolxy/qq-farm-bot-lengxiaobingege/commit/3b39a42ced505977fd1dab4e05a24a7de893e1b6) 与 [节令显示](https://github.com/muyuewang/qq-farm-bot-li/commit/52f4e4cb7df5d8a542e29e2a0454f7781df67a20) 提供活动列表显示参考。尚未划入任何季度的节令保留在列表中，等游戏补齐季度后再按季度筛选。
 - [牧场每日福利](https://github.com/muyuewang/qq-farm-bot-404/commit/4153b694d065b31798c4d5b4c926d795efc6d3a2) 按商城字段识别免费商品。[农场免费礼包](https://github.com/qq805141715/qq-farm-evolution-card-license/commit/8bdf7fe8c166976a9b6d349b5506a449e1326705) 逐项核对回执。[装扮与宠物商店](https://github.com/muyuewang/qq-farm-bot-li/commit/3444216c02914b701625f3100d358d21c5299feb) 在购买前核对价格、奖励和数量，按账号隔离。
 
+## 只更新说明或节令题库
+
+参考 [Hanc 的活动资料热更新](https://github.com/Hanc/qq-farm-bot-docker/commit/3742de9ee4afc23b330035bf5114fb14f54c573c)。管理员可在服务器数据目录放一份可选的 `activity-data/supplement.json`。每个账号下次读取活动目录或节令日历时检查文件变化。无需重启服务、重新登录或重新打包。未设置 `FARM_DATA_DIR` 时使用项目默认数据目录。
+
+以下仅展示文件格式。实际维护时只填游戏已经确认的编号和资料，可以省略不需要的数组。
+
+```json
+{
+  "farm": [{ "id": "90001", "title": "活动玩法", "paragraphs": ["请在游戏内查看本期任务。"] }],
+  "ranch": [{ "id": "90002", "paragraphs": ["完成当日任务可积累进度。"] }],
+  "events": [{
+    "id": 406, "name": "冬至",
+    "question": "冬至这一天，我国南方部分地区有吃什么的习俗？",
+    "answer": "A.汤圆;B.麻花;C.烧饼;D.年糕",
+    "answer_index": 0
+  }],
+  "seasons": [{ "id": 4, "name": "第四季度", "year": "2026" }]
+}
+```
+
+- `farm` 和 `ranch` 分开匹配当前账号已有的目录编号。游戏已给出说明时优先展示游戏说明。面板补充的内容会标明来源。场景列表有名称和日期的活动，即使缺少公共时间表，也能进入目录。
+- `events` 和 `seasons` 沿用 `core/src/activity-data/solar-calendar.json` 的格式，按编号整条替换。只更新有变化的条目即可。选项用英文分号分隔，`answer_index` 从 0 开始。未核实正确答案时请省略该字段，保留手动选择。题目、选项顺序或答案标注发生变化，旧页面需要刷新再提交。
+- 文件上限为 256 KiB，每类最多 256 条。请先写同目录下的临时文件，核对后原子替换。当前进程读到损坏的文件会保留上次有效内容，首次读取失败或移除文件后使用内置资料。
+- 这些资料是公开文案，所有账号共用。请勿填入用户信息、凭证或票据。账号能看到的活动、时间、可领取状态和已答错选项仍取自游戏。文件无法增加可执行的操作，也不改变背包可售判定。
+
 ## 接入新的独立活动
 
 先确认活动编号、活动组、起止时间、业务字段和实际回执。把未知字段或不确定的操作留在游戏内。可以从以下各层分别接入。

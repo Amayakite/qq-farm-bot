@@ -30,7 +30,7 @@ const currentTab = computed(() => {
     return '/ranch'
   if (route.name === 'admin-appearance')
     return '/admin'
-  if (route.name === 'pet-travel' && !userStore.isOwner)
+  if ((route.name === 'pet-travel' || route.name === 'solar-calendar') && !userStore.isOwner)
     return '/activity'
   if (route.meta.group === 'game' && (route.name !== 'activity-center' || userStore.isOwner))
     return '/personal'

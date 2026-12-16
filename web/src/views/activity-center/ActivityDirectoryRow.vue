@@ -16,7 +16,7 @@ const expanded = ref(false)
 const group = computed(() => activityGroup(props.entry, props.now))
 const action = computed(() => directoryAction(props.entry, props.now))
 const page = computed(() => props.entry.gameplayKey ? activityPages[props.entry.gameplayKey] : undefined)
-const sources = { activity: '游戏内活动说明', group: '游戏内活动组说明', child: '游戏内子活动说明' }
+const sources = { activity: '游戏内活动说明', group: '游戏内活动组说明', child: '游戏内子活动说明', supplement: '面板补充说明' }
 
 function activate() {
   if (action.value === 'rules')

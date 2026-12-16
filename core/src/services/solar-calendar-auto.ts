@@ -3,8 +3,7 @@ export {};
 // 三个开关都落在上游 solar-calendar.ts 里已按官方编码器核对过的写操作：
 // 节令直达奖励 ClaimSolarTermsV2、季度奖励 ClaimSolarSeason、节令答题 AnswerSolarTerms。
 // 领取都不花任何东西，只在服务端自己说 canClaim（在开放窗口里、还没领过）时才发写请求。
-// 答题只在官方 solar-calendar.json 标了 answer_index 的节令上提交（2026-10-19 上游 57cddb38
-// 开始给重阳、霜降标注答案）：答错会锁到第二天，所以没有标注就等于没有可自动化的固定选法，
+// 节令答错会锁到第二天。仅在内置或补充题库有明确的 answer_index 时提交。没有标注时，
 // 一轮只记一行跳过说明、留给人工点页面（页面上游已把「正确答案」标出来了）。
 // 节奏和奶茶一致：按账号显式开启、一轮串行、项间隔 800ms，整个活动自动化再串进
 // automation-lock 的同一把锁，不会和神秘商人、奶茶挤在一起发请求。
@@ -115,7 +114,7 @@ function createSolarCalendarAutomation(deps: {
     }
 
     /**
-     * 答题的唯一入口：只提交官方标注过正确答案的节令。
+     * 答题的唯一入口：只提交题库标注过正确答案的节令。
      * 一层层筛下去，每一层都留一行能看懂的跳过说明，猜答案这件事不在自动化范围内。
      */
     async function answerQuizzes(): Promise<void> {
@@ -128,7 +127,7 @@ function createSolarCalendarAutomation(deps: {
         }
         const annotated = withQuestion.filter((v: any) => Number.isInteger(v.answerIndex) && v.answerIndex >= 0);
         if (!annotated.length) {
-            skip(action, `${withQuestion.map((v: any) => v.name).join('、')} 的官方配置还没标注正确答案，留给你在页面上手动答`);
+            skip(action, `${withQuestion.map((v: any) => v.name).join('、')} 的题库还没标注正确答案，留给你在页面上手动答`);
             return;
         }
         const answerable = annotated.filter((v: any) => v.canAnswer);
@@ -143,19 +142,22 @@ function createSolarCalendarAutomation(deps: {
             if (!fresh?.canAnswer || !Number.isInteger(fresh.answerIndex) || fresh.question !== entry.question) continue;
             const index = fresh.answerIndex;
             if ((fresh.wrongOptions || []).includes(index)) {
-                // 服务端说这个选项以前答错，而官方标注又指向它：说明标注不可信，宁可不答。
-                skip(action, `${fresh.name} 的官方标注答案（第 ${index + 1} 项）在服务端的错项记录里，标注不可信，这一题留给人工`);
+                // 服务端说这个选项以前答错，而题库标注又指向它：说明标注不可信，宁可不答。
+                skip(action, `${fresh.name} 的题库标注答案（第 ${index + 1} 项）在服务端的错项记录里，标注不可信，这一题留给人工`);
                 continue;
             }
             const optionText = (fresh.options || [])[index] || `第 ${index + 1} 项`;
             const result = await perform(
                 `节令答题（${fresh.name}·选「${optionText}」）`,
-                () => operateSolarCalendar('answer', { id: Number(fresh.id), optionIndex: index, expectedQuestion: fresh.question }),
+                () => operateSolarCalendar('answer', {
+                    id: Number(fresh.id), optionIndex: index, expectedQuestion: fresh.question,
+                    ...(fresh.quizVersion && { expectedQuizVersion: fresh.quizVersion }),
+                }),
                 action,
             );
             if (!result) continue;
             if (result.correct === false) {
-                log('活动', `节令答题被判错（${fresh.name}·选「${optionText}」）：官方标注与服务端判定不一致，这一题的标注别再信`, { module: 'activity', event: '节令日历自动', result: 'error', action });
+                log('活动', `节令答题被判错（${fresh.name}·选「${optionText}」）：题库标注与服务端判定不一致，这一题的标注别再信`, { module: 'activity', event: '节令日历自动', result: 'error', action });
             }
             if (result.calendar) state = result.calendar;
             else {

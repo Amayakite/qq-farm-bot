@@ -178,11 +178,15 @@ onUnmounted(() => directorySequence++)
     <div class="page-toolbar">
       <label class="search-box">
         <span aria-hidden="true" class="i-carbon-search" />
-        <input v-model="search" type="search" placeholder="搜索活动名称或编号" aria-label="搜索活动名称或编号" :disabled="!displayActivities.length">
+        <input v-model="search" type="search" placeholder="搜索活动或编号" aria-label="搜索活动名称或编号" :disabled="!displayActivities.length">
       </label>
-      <button type="button" class="section-link refresh" :disabled="loading || !currentAccountId || !!opening" @click="refresh">
+      <RouterLink v-if="space === 'farm'" class="section-link calendar" to="/solar-calendar">
+        <span class="i-carbon-calendar" aria-hidden="true" />
+        节令日历
+      </RouterLink>
+      <button type="button" class="section-link refresh" :aria-label="loading ? '正在读取活动' : '刷新活动'" :disabled="loading || !currentAccountId || !!opening" @click="refresh">
         <span :class="loading ? 'i-carbon-circle-dash spinning' : 'i-carbon-renew'" aria-hidden="true" />
-        {{ loading ? '读取中' : '刷新' }}
+        <span class="refresh-label">{{ loading ? '读取中' : '刷新' }}</span>
       </button>
     </div>
     <div v-if="!currentAccountId" class="inset-group feedback" role="status">
@@ -287,6 +291,28 @@ onUnmounted(() => directorySequence++)
   gap: 6px;
   min-height: 44px;
   padding: 0 6px;
+}
+
+@media (max-width: 400px) {
+  .page-toolbar {
+    gap: 8px;
+  }
+
+  .refresh {
+    justify-content: center;
+    min-width: 44px;
+    font-size: 18px;
+  }
+
+  .refresh-label {
+    display: none;
+  }
+}
+
+@media (max-width: 350px) {
+  .calendar > span {
+    display: none;
+  }
 }
 
 .refresh:disabled {

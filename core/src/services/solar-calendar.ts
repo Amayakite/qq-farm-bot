@@ -1,4 +1,5 @@
 import config from '../activity-data/solar-calendar.json';
+import { getActivitySupplement } from './activity-center/supplement';
 export {};
 
 const { sendMsgAsync } = require('../utils/network');
@@ -16,21 +17,25 @@ async function rpc(method: string, input: any = {}) {
     const reply = await sendMsgAsync(SERVICE, method, body);
     return types[`${method  }Reply`].decode(reply.body);
 }
-function eventDto(value: any, now: number) {
+function eventDto(value: any, now: number, supplement: ReturnType<typeof getActivitySupplement>) {
     const id = toNum(value.id);
-    const entry = config.events.find((v: any) => v.id === id);
+    const extra = supplement.events.get(id);
+    const entry = extra || config.events.find((v: any) => v.id === id);
     const startTime = toNum(value.open_start_time);
     const endTime = toNum(value.open_end_time);
     const open = toNum(value.window_status) === 2 && now >= startTime && now <= endTime;
     const options = entry?.answer ? entry.answer.split(';') : [];
     const answerIndex = entry?.answer_index;
-    let rules: string[] = [];
-    try { rules = JSON.parse(entry?.help || '{}').tips?.txt?.map((text: string) => text.replace(/<br\s*(?:\/\s*)?>/gi, '\n').replace(/<[^>]+>/g, '')) || []; } catch { /* Missing official text stays empty. */ }
+    let rules: string[] = extra?.rules?.paragraphs.slice() || [];
+    if (entry && 'help' in entry) {
+        try { rules = JSON.parse(entry.help || '{}').tips?.txt?.map((text: string) => text.replace(/<br\s*(?:\/\s*)?>/gi, '\n').replace(/<[^>]+>/g, '')) || []; } catch { /* Missing official text stays empty. */ }
+    }
     return {
         id, name: entry?.name || `节令 ${id}`, description: entry?.description || '', startTime, endTime, status: toNum(value.window_status),
         directClaimed: !!value.direct_claimed, quizClaimed: !!value.quiz_claimed, quizWrongToday: !!value.quiz_wrong_today,
         wrongOptions: (value.wrong_options || []).map(toNum),
         question: entry?.question || '', options, errorTips: entry?.error_tips || '', rules,
+        ...(extra?.quizVersion && { quizVersion: extra.quizVersion }),
         answerIndex: entry?.question && typeof answerIndex === 'number' && Number.isInteger(answerIndex) && answerIndex >= 0 && answerIndex < options.length ? answerIndex : null,
         rewards: rewards(value.rewards), questionRewards: rewards(value.question_rewards),
         canClaim: open && !value.direct_claimed,
@@ -41,10 +46,11 @@ async function getSolarCalendar() {
     const reply = await rpc('GetSolarTermsV2');
     if (!Object.hasOwn(reply, 'server_time')) throw new Error('节令日历回包不完整');
     const serverTime = toNum(reply.server_time);
+    const supplement = getActivitySupplement();
     return {
-        serverTime, defaultEventId: toNum(reply.default_event_id), events: (reply.events || []).map((v: any) => eventDto(v, serverTime)),
+        serverTime, defaultEventId: toNum(reply.default_event_id), events: (reply.events || []).map((v: any) => eventDto(v, serverTime, supplement)),
         seasons: (reply.seasons || []).map((v: any) => {
-            const entry = config.seasons.find((c: any) => c.id === toNum(v.id));
+            const entry = supplement.seasons.get(toNum(v.id)) || config.seasons.find((c: any) => c.id === toNum(v.id));
             return { id: toNum(v.id), name: entry?.name || `季度 ${toNum(v.id)}`, year: entry?.year || '', description: entry?.description || '',
                 eventIds: (v.event_ids || []).map(toNum), litCount: toNum(v.lit_count), totalCount: toNum(v.total_count),
                 claimed: !!v.reward_claimed, canClaim: !!v.reward_claimable && !v.reward_claimed && !!v.rewards?.length, rewards: rewards(v.rewards) };
@@ -67,7 +73,9 @@ async function perform(action: string, input: any) {
         if (action === 'answer') {
             const index = input.optionIndex;
             if (!Number.isInteger(index) || index < 0 || index >= event.options.length || event.wrongOptions.includes(index)) throw new Error('请选择有效答案');
-            if (input.expectedQuestion !== event.question) throw new Error('题目已变化，请刷新后重新选择');
+            if (input.expectedQuestion !== event.question || input.expectedQuizVersion !== event.quizVersion) {
+                throw new Error('题目已变化，请刷新后重新选择');
+            }
             params.option_index = index;
         }
         method = action === 'claim' ? 'ClaimSolarTermsV2' : 'AnswerSolarTerms';

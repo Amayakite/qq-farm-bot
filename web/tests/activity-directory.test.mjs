@@ -147,3 +147,14 @@ test('未接入玩法只能展开说明，即使与已有玩法重名也不触�
     assert.deepEqual(rows[0].rules, rules)
   }
 })
+
+test('补充说明的来源与游戏规则可区分，未登记玩法仅展示说明', () => {
+  const [manual, native] = normalizeActivityDirectory([
+    { id: '620', rulesSource: 'supplement', rules: { title: '玩法', paragraphs: ['活动期间可以查看'] } },
+    { id: '621', rulesSource: 'child', rules: { paragraphs: ['游戏内参与'] } },
+  ])
+  assert.equal(manual.rulesSource, 'supplement')
+  assert.equal(manual.gameplayKey, null)
+  assert.equal(directoryAction(manual, Date.now()), 'rules')
+  assert.equal(native.rulesSource, 'child')
+})

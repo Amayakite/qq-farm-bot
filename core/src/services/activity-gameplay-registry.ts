@@ -199,6 +199,21 @@ function directoryWindowsFromList(
                 rows.set(groupId, { ...parent, name, gameplayKey, instanceId });
             }
         }
+        // 有些活动只出现在场景活动列表，公共时间表没有这一组。取有名称和时间的实际条目，
+        // 不复制业务数据；已有组或子活动入口时不重复展示。
+        const members = [group, ...children];
+        if (members.some(item => rows.has(normalizeActivityId(item?.activity?.activity_id)))) continue;
+        for (const item of members) {
+            const header = item?.activity;
+            const id = normalizeActivityId(header?.activity_id);
+            const name = String(header?.name || '').trim();
+            if (!id || !name || name.length > 100 || /[<>{}]/.test(name)) continue;
+            const beginTime = toTimeSec(header.begin_time);
+            const endTime = toTimeSec(header.end_time);
+            if ((!beginTime && !endTime) || (endTime && endTime <= beginTime)) continue;
+            rows.set(id, { id, name, beginTime, endTime, instanceId: id });
+            if (item === group) break;
+        }
     }
     for (const [key, spec] of entries) {
         const existing = rows.get(spec.id);

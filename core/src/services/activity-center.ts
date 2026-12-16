@@ -4,6 +4,7 @@ import type Long from 'long';
 import shareRewardInstances from '../activity-data/share-reward-instances.json';
 import pendingContent from '../activity-data/pending-content.json';
 import { withDirectoryDetails } from './activity-center/rules';
+import { withSupplementalRules } from './activity-center/supplement';
 
 const LongModule = require('long');
 const { sendMsgAsync, GatewayError, getUserState: getNetworkUserState } = require('../utils/network');
@@ -486,7 +487,7 @@ async function buildActivityCenterSnapshot(shopOverride: any = null) {
     const activityWindows = settledValue(activityListResult) || [];
     return {
         serverTime: getServerTimeSec(),
-        activities: buildActivityDirectory(activityWindows, season, shop, solarTerms, constellation, qixi, weather, qingMei, charity, yishuHuanfu),
+        activities: withSupplementalRules(buildActivityDirectory(activityWindows, season, shop, solarTerms, constellation, qixi, weather, qingMei, charity, yishuHuanfu), 'farm'),
         season,
         constellation,
         shop,
@@ -555,7 +556,7 @@ async function getRanchActivityDirectorySnapshot() {
         }));
     return {
         serverTime: getServerTimeSec(),
-        activities: buildActivityDirectory(withDirectoryDetails(windows, reply.activities), null, null, null, null),
+        activities: withSupplementalRules(buildActivityDirectory(withDirectoryDetails(windows, reply.activities), null, null, null, null), 'ranch'),
     };
 }
 
@@ -563,7 +564,7 @@ async function getActivityDirectorySnapshot() {
     const activityWindows = await getActivityWindows();
     return {
         serverTime: getServerTimeSec(),
-        activities: buildActivityDirectory(activityWindows, null, null, null, null, null, null, null),
+        activities: withSupplementalRules(buildActivityDirectory(activityWindows, null, null, null, null, null, null, null), 'farm'),
     };
 }
 
