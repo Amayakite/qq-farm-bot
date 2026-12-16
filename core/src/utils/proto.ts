@@ -114,6 +114,21 @@ async function loadProto(): Promise<void> {
         'GetFriendCardCountsReply',
         'UnlockCardByFragmentRequest',
         'UnlockCardByFragmentReply',
+        'GetCardInboxRequest',
+        'GetCardInboxReply',
+        'CardOrderRequest',
+        'GiftCardReply',
+        'RequestCardReply',
+        'ClaimCardGiftRequest',
+        'ClaimCardGiftReply',
+        'AgreeCardRequestRequest',
+        'AgreeCardRequestReply',
+        'RejectCardRequestRequest',
+        'RejectCardRequestReply',
+        'ClearNewCardsRequest',
+        'ClearNewCardsReply',
+        'ClaimBookProgressRewardRequest',
+        'ClaimBookProgressRewardReply',
     ]) {
         types[`CardBook${name}`] = root.lookupType(`gamepb.cardbookpb.${name}`);
     }
@@ -319,6 +334,8 @@ async function loadProto(): Promise<void> {
     // 活动中心
     types.ActivityListRequest = root.lookupType('gamepb.activitypb.ActivityListRequest');
     types.ActivityListReply = root.lookupType('gamepb.activitypb.ActivityListReply');
+    types.FriendRecallOperateRequest = root.lookupType('gamepb.activitypb.FriendRecallOperateRequest');
+    types.FriendRecallOperateReply = root.lookupType('gamepb.activitypb.FriendRecallOperateReply');
     types.SetSplashedRequest = root.lookupType('gamepb.activitypb.SetSplashedRequest');
     types.SetSplashedReply = root.lookupType('gamepb.activitypb.SetSplashedReply');
     types.GetGroupRequest = root.lookupType('gamepb.activitypb.GetGroupRequest');

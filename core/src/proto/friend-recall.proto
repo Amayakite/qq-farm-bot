@@ -1,0 +1,78 @@
+syntax = "proto3";
+package gamepb.activitypb;
+
+import "corepb.proto";
+
+// Adapted from ChenFu0420/qq-farm-bot (c8232d1). List 与通用 ActivityData 共用字段。
+// Operate 回包对应字段比请求大 1。只解码页面要显示的信息。
+message FriendRecallPlayerInfo {
+    string nick = 2;
+    int64 level = 4;
+}
+
+message FriendRecallBody {
+    int64 daily_invite_count = 1;
+    int64 daily_invite_limit = 2;
+    int64 total_recall_success = 3;
+    int64 max_recall_total = 4;
+    int64 recall_reward_pending_count = 5;
+    repeated corepb.Item recall_reward_pending = 6;
+    bool is_returner = 10;
+    int64 return_login_time = 11;
+    int64 return_buff_expire_time = 12;
+    int64 return_buff_cd_until = 13;
+    int64 return_gift_pending_count = 15;
+    repeated corepb.Item return_gift_pending = 16;
+    FriendRecallPlayerInfo recalled_by = 17;
+    int64 daily_drop_count = 20;
+    int64 daily_drop_limit = 21;
+    int64 recall_success_reward_count = 30;
+    int64 base_drop_rate_bp = 31;
+    int64 return_buff_value_bp = 32;
+    int64 return_buff_duration = 33;
+    int64 return_buff_cd = 34;
+    int64 return_pack_id = 35;
+}
+
+message FriendRecallRecallableInfo {
+    FriendRecallPlayerInfo player = 1;
+    int64 offline_days = 2;
+    int64 last_login_time = 3;
+}
+
+message FriendRecallRecalledInfo {
+    FriendRecallPlayerInfo player = 1;
+    int64 recall_time = 2;
+}
+
+message FriendRecallEmpty {}
+
+message FriendRecallGetRecallableListRsp {
+    repeated FriendRecallRecallableInfo list = 1;
+}
+
+message FriendRecallGetRecalledListRsp {
+    repeated FriendRecallRecalledInfo list = 1;
+}
+
+message FriendRecallClaimRewardRsp {
+    repeated corepb.Item awards = 1;
+}
+
+message FriendRecallOperateRequest {
+    int64 id = 1;
+    int64 cmd = 2;
+    FriendRecallEmpty friend_recall_get_recallable_list = 115;
+    FriendRecallEmpty friend_recall_get_recalled_list = 116;
+    FriendRecallEmpty friend_recall_claim_recall_reward = 117;
+    FriendRecallEmpty friend_recall_claim_return_gift = 118;
+}
+
+message FriendRecallOperateReply {
+    int64 id = 1;
+    int64 cmd = 2;
+    FriendRecallGetRecallableListRsp friend_recall_get_recallable_list = 116;
+    FriendRecallGetRecalledListRsp friend_recall_get_recalled_list = 117;
+    FriendRecallClaimRewardRsp friend_recall_claim_recall_reward = 118;
+    FriendRecallClaimRewardRsp friend_recall_claim_return_gift = 119;
+}

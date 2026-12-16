@@ -6,6 +6,7 @@ import "corepb.proto";
 import "autumn-activities.proto";
 import "milk-tea.proto";
 import "pet-diary.proto";
+import "friend-recall.proto";
 
 message ActivityContent {
     int64 activity_id = 1;
@@ -409,6 +410,7 @@ message YshfShareRequest {
 }
 
 message ActivityData {
+    FriendRecallBody friend_recall = 109;
     ActivityBodyMilkTea milk_tea = 121;
     ActivityBodyGrowthFund growth_fund = 122;
     ActivityBodyWishSign wish_sign = 119;

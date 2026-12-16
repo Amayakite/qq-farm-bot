@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SettingsState } from '@/stores/setting'
 import { NCheckbox, NCheckboxGroup } from 'naive-ui/es/checkbox'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -9,6 +9,7 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import HourInput from '@/components/ui/HourInput.vue'
 import RanchCubPriority from './RanchCubPriority.vue'
+import TravelAutomationSettings from './TravelAutomationSettings.vue'
 
 export type AutomationSettingsFormModel = Pick<
   SettingsState,
@@ -49,15 +50,23 @@ const settings = defineModel<AutomationSettingsFormModel>({ required: true })
 const friends = ref<Array<{ gid: string, name: string }>>([])
 const friendsLoading = ref(false)
 const friendsNotice = ref('')
+let friendRevision = 0
+watch(() => props.accountId, () => {
+  friendRevision++
+  friends.value = []
+  friendsNotice.value = ''
+  friendsLoading.value = false
+}, { flush: 'sync' })
 async function loadFriendChoices() {
   const id = props.accountId
   if (!id || friendsLoading.value)
     return
+  const revision = ++friendRevision
   friendsLoading.value = true
   friendsNotice.value = ''
   try {
     const { data } = await api.get('/api/friends', { headers: { 'x-account-id': id } })
-    if (id !== props.accountId)
+    if (revision !== friendRevision || id !== props.accountId)
       return
     const rows = data?.ok && Array.isArray(data.data) ? data.data : []
     friends.value = rows.map((row: any) => ({ gid: String(row.gid), name: row.remark || row.name || row.nickname || String(row.gid) }))
@@ -65,10 +74,12 @@ async function loadFriendChoices() {
       friendsNotice.value = '暂无可选好友，请确认账号在线后重试。'
   }
   catch {
-    friendsNotice.value = '未能读取好友，已保留原来的选择。'
+    if (revision === friendRevision)
+      friendsNotice.value = '未能读取好友，已保留原来的选择。'
   }
   finally {
-    friendsLoading.value = false
+    if (revision === friendRevision)
+      friendsLoading.value = false
   }
 }
 const friendChoices = computed(() => {
@@ -274,6 +285,14 @@ const ranchFeedStages = [
         </section>
 
         <section class="farm-card rounded-2xl p-4">
+          <h4 class="mb-3 text-base font-bold">故友重逢</h4>
+          <BaseSwitch v-model="settings.automation.friend_recall_auto_claim" label="自动领取本人奖励" />
+          <p class="mt-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+            每 30 分钟检查一次，只领取当前账号的回归礼包和召回奖励。不会邀请或联系好友。
+          </p>
+        </section>
+
+        <section class="farm-card rounded-2xl p-4">
           <h4 class="mb-3 text-base font-bold">好友互动与密友奖励</h4>
           <BaseSwitch v-model="settings.automation.close_friend_auto_enabled" label="开启好友互动自动化" />
           <div v-if="settings.automation.close_friend_auto_enabled" class="mt-3 space-y-3">
@@ -299,20 +318,12 @@ const ranchFeedStages = [
         </section>
 
         <section class="farm-card rounded-2xl p-4">
-          <h4 class="mb-1 text-base text-gray-900 font-bold dark:text-gray-100">宠物旅行自动化</h4>
-          <p class="mb-4 text-xs text-gray-500 dark:text-gray-400">仅对当前账号生效。可单独领取奖励，购买食物需要选择允许使用的货币。</p>
-          <BaseSwitch v-model="settings.automation.travel_auto_enabled" label="开启旅行自动化" />
-          <div v-if="settings.automation.travel_auto_enabled" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <BaseSwitch v-model="settings.automation.travel_auto_start_trip" label="自动出游" />
-            <BaseSwitch v-model="settings.automation.travel_auto_claim_letter" label="自动领取信件" />
-            <BaseSwitch v-model="settings.automation.travel_auto_claim_settle" label="自动领取游历结算" />
-            <BaseSwitch v-model="settings.automation.travel_auto_claim_pass" label="自动领取活动奖励" />
-            <BaseSwitch v-model="settings.automation.travel_auto_guard_swap" label="出游时调整看护宠物" :disabled="!settings.automation.travel_auto_start_trip" />
-            <BaseSwitch v-model="settings.automation.travel_auto_buy_food" label="购买旅行食物" :disabled="!settings.automation.travel_auto_start_trip" />
-            <BaseSwitch v-model="settings.automation.travel_auto_buy_allow_gold" label="允许使用金币购买" :disabled="!settings.automation.travel_auto_start_trip || !settings.automation.travel_auto_buy_food" />
-            <BaseSwitch v-model="settings.automation.travel_auto_buy_allow_coupon" label="允许使用点券购买" :disabled="!settings.automation.travel_auto_start_trip || !settings.automation.travel_auto_buy_food" />
-            <BaseSwitch v-model="settings.automation.travel_auto_buy_allow_diamond" label="允许使用钻石购买" :disabled="!settings.automation.travel_auto_start_trip || !settings.automation.travel_auto_buy_food" />
-          </div>
+          <TravelAutomationSettings
+            :key="accountId"
+            v-model="settings.automation"
+            :account-id="accountId"
+            :connected="connected"
+          />
         </section>
 
         <section class="farm-card rounded-2xl p-4">

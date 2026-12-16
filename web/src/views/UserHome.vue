@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import type { Account, HostingStatus } from '@/stores/account'
+import type { HostingStatus } from '@/stores/account'
 import { useNow } from '@vueuse/core'
-import { NCard } from 'naive-ui/es/card'
-import { NModal } from 'naive-ui/es/modal'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import AccountModal from '@/components/AccountModal.vue'
 import api from '@/api'
 import ConfirmModal from '@/components/ConfirmModal.vue'
+import AccountAvatar from '@/components/ui/AccountAvatar.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
-import { hostingLabel, useAccountStore } from '@/stores/account'
+import FarmScene from '@/components/ui/FarmScene.vue'
+import { useAccountDialogs } from '@/composables/useAccountDialogs'
+import { getPlatformLabel, hostingLabel, useAccountStore } from '@/stores/account'
 import { useFarmStore } from '@/stores/farm'
 import { useRanchStore } from '@/stores/ranch'
 import { useStatusStore } from '@/stores/status'
@@ -30,10 +30,8 @@ const { status, logs, realtimeConnected, currentAccountConnected } = storeToRefs
 const { lands, summary } = storeToRefs(farmStore)
 const { state: ranchState, loading: ranchLoading } = storeToRefs(ranchStore)
 
-const showAccountModal = ref(false)
+const { editAccount, pickAccount } = useAccountDialogs()
 const announcement = ref<{ content: string, updatedAt: number } | null>(null)
-const editingAccount = ref<Account | null>(null)
-const welcomeVisible = ref(false)
 const storageKey = (name: string) => `${name}:${userStore.userInfo?.id || 'guest'}`
 const checklistDismissed = ref(localStorage.getItem(storageKey('home_checklist_dismissed_v1')) === '1')
 const visitedFarm = ref(localStorage.getItem(storageKey('visited_farm_v1')) === '1')
@@ -41,13 +39,14 @@ const visitedRanch = ref(localStorage.getItem(storageKey('visited_ranch_v1')) ==
 const actionLoading = ref(false)
 const confirmConfig = ref({
   show: false,
+  stopping: false,
   title: '',
   message: '',
   accountId: '',
 })
 
-const hasAccount = computed(() => accounts.value.length > 0)
-const now = useNow({ interval: 60_000 })
+const hasAccount = computed(() => !!currentAccount.value)
+const now = useNow({ interval: 30_000 })
 const currentHosting = computed<HostingStatus | undefined>(() =>
   (String(status.value?.accountId || '') === currentAccountId.value ? status.value?.hosting : undefined) || currentAccount.value?.hosting,
 )
@@ -73,7 +72,8 @@ function formatTime(value: number) {
 }
 const currentStatus = computed(() => String(status.value?.accountId || '') === currentAccountId.value ? status.value?.status : null)
 const accountName = computed(() => {
-  return currentStatus.value?.name || currentAccount.value?.nick || currentAccount.value?.name || '我的农场'
+  const name = currentStatus.value?.name
+  return currentAccount.value?.name || (name && name !== '未登录' ? name : currentAccount.value?.nick) || '我的农场'
 })
 const level = computed(() => Number(currentStatus.value?.level) || 0)
 const gold = computed(() => Number(currentStatus.value?.gold) || 0)
@@ -81,7 +81,25 @@ const diamond = computed(() => Number(statusStore.diamondBalance) || 0)
 const harvestable = computed(() => Number(summary.value?.harvestable) || 0)
 const growing = computed(() => Number(summary.value?.growing) || 0)
 const emptyLands = computed(() => Number(summary.value?.empty) || 0)
-const landCount = computed(() => lands.value.length)
+const farmReady = computed(() => currentAccountConnected.value && farmStore.loaded && !farmStore.error)
+const ranchReady = computed(() => currentAccountConnected.value && !!ranchState.value && !ranchStore.error)
+const expectedHarvest = computed(() => {
+  const next = lands.value
+    .filter(land => land.matureInSec > 0)
+    .sort((a, b) => a.matureInSec - b.matureInSec)[0]
+  return next ? { name: next.plantName || '下一批', time: Date.now() + next.matureInSec * 1000 } : null
+})
+const nextHarvest = computed(() => {
+  const next = expectedHarvest.value
+  if (!next)
+    return ''
+  if (next.time <= now.value.getTime())
+    return '已到预计成熟时间，点开查看'
+  const mature = new Date(next.time)
+  const date = mature.toDateString() !== now.value.toDateString() ? `${mature.getMonth() + 1} 月 ${mature.getDate()} 日 ` : ''
+  const time = mature.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  return `${next.name}预计 ${date}${time} 成熟`
+})
 
 const ranchAnimals = computed(() => {
   const facilities = Array.isArray(ranchState.value?.facilities) ? ranchState.value.facilities : []
@@ -96,76 +114,69 @@ const ranchHazards = computed(() => {
   return facilities.reduce((sum: number, facility: any) => sum + (facility?.ranch?.hazards?.length || 0), 0)
 })
 
-const greeting = computed(() => {
-  const hour = new Date().getHours()
-  if (hour < 6)
-    return '夜深了'
-  if (hour < 11)
-    return '早上好'
-  if (hour < 14)
-    return '中午好'
-  if (hour < 18)
-    return '下午好'
-  return '晚上好'
+const snapshotPending = computed(() => currentPhase.value === 'online' && !currentAccountConnected.value)
+const updatesLabel = computed(() => {
+  if (statusStore.error)
+    return '同步失败，点击重试'
+  if (snapshotPending.value)
+    return statusStore.loading ? '正在同步账号状态' : '同步账号状态'
+  if (realtimeConnected.value)
+    return '实时更新'
+  return statusStore.realtimeReconnecting ? '实时推送重连中' : '定时同步状态'
+})
+const farmSummary = computed(() => {
+  if (!currentAccountConnected.value)
+    return '查看土地、作物和播种进度'
+  if (farmStore.error)
+    return '未能读取土地，点开重试'
+  if (!farmReady.value)
+    return '正在读取土地…'
+  if (harvestable.value)
+    return `${harvestable.value} 块地可收获 · ${growing.value} 块生长中`
+  if (nextHarvest.value)
+    return nextHarvest.value
+  return `${growing.value} 块生长中 · ${emptyLands.value} 块空闲`
 })
 
-const todayLabel = computed(() => new Date().toLocaleDateString('zh-CN', {
+const ranchSummary = computed(() => {
+  if (!currentAccountConnected.value)
+    return '查看动物、设施和牧草储量'
+  if (ranchStore.error)
+    return '未能读取牧场，点开重试'
+  if (ranchLoading.value)
+    return '正在读取牧场…'
+  return ranchAnimals.value.length
+    ? `${ranchAnimals.value.length} 只动物 · ${ranchCanHarvest.value} 只可收获`
+    : '查看动物与设施'
+})
+
+const todayLabel = computed(() => now.value.toLocaleDateString('zh-CN', {
   month: 'long',
   day: 'numeric',
   weekday: 'long',
 }))
 
-const checklist = computed(() => [
-  {
-    key: 'account',
-    title: '添加游戏账号',
-    description: '支持 QQ / 微信扫码登录，也可以粘贴 Code',
-    done: hasAccount.value,
-    action: 'account',
-    actionLabel: '添加账号',
-  },
-  {
-    key: 'start',
-    title: '启动自动托管',
-    description: '账号在线后，收菜、浇水和好友巡查会自动进行',
-    done: hasAccount.value && currentPhase.value === 'online',
-    action: 'start',
-    actionLabel: '启动托管',
-  },
-  {
-    key: 'farm',
-    title: '去农场收菜',
-    description: '查看成熟土地，一键收获当前作物',
-    done: visitedFarm.value || harvestable.value > 0,
-    action: 'farm',
-    actionLabel: '进入农场',
-  },
-  {
-    key: 'ranch',
-    title: '去牧场看看',
-    description: '喂养动物、清理牧场、领取产出',
-    done: visitedRanch.value,
-    action: 'ranch',
-    actionLabel: '进入牧场',
-  },
-])
-const checklistDone = computed(() => checklist.value.filter(step => step.done).length)
-const showChecklist = computed(() => !checklistDismissed.value && checklistDone.value < checklist.value.length)
+// 首次使用只展示当前能做的一步，不打断用户的扫码或查看流程。
+const nextStep = computed(() => {
+  if (checklistDismissed.value || !currentAccountConnected.value)
+    return null
+  if (!visitedFarm.value)
+    return { label: '去农场查看土地和作物', action: goFarm }
+  if (!visitedRanch.value)
+    return { label: '去牧场查看动物和设施', action: goRanch }
+  return null
+})
 
 const tasks = computed(() => {
   const list: Array<{ key: string, text: string, action: string, label: string }> = []
-  if (harvestable.value > 0)
-    list.push({ key: 'harvest', text: `${harvestable.value} 块土地可以收获`, action: 'harvest', label: '去收菜' })
-  if (ranchCanFeed.value > 0)
+  if (farmReady.value && harvestable.value > 0)
+    list.push({ key: 'harvest', text: `${harvestable.value} 块土地可以收获`, action: 'harvest', label: '一键收菜' })
+  if (ranchReady.value && ranchCanFeed.value > 0)
     list.push({ key: 'feed', text: `${ranchCanFeed.value} 只动物可以喂养`, action: 'ranch', label: '去牧场' })
-  if (ranchHazards.value > 0)
+  if (ranchReady.value && ranchHazards.value > 0)
     list.push({ key: 'clean', text: `牧场有 ${ranchHazards.value} 处需要清理`, action: 'ranch', label: '去清理' })
-  if (ranchCanHarvest.value > 0)
+  if (ranchReady.value && ranchCanHarvest.value > 0)
     list.push({ key: 'ranch-harvest', text: `${ranchCanHarvest.value} 只动物可以收获`, action: 'ranch', label: '去收获' })
-  if (!hasAccount.value)
-    list.push({ key: 'add', text: '还没有添加游戏账号', action: 'account', label: '去添加' })
-  if (list.length === 0)
-    list.push({ key: 'ok', text: '当前没有紧急任务，可以去农场或牧场逛逛', action: 'farm', label: '去农场' })
   return list
 })
 
@@ -195,42 +206,18 @@ function goFarm() {
   router.push('/personal')
 }
 
-function goFarmOverview() {
-  router.push('/')
-}
-
 function goRanch() {
   markVisited('ranch')
   router.push('/ranch')
 }
 
-function openAccountModal() {
-  editingAccount.value = null
-  showAccountModal.value = true
-}
-
-function reloginAccount() {
-  if (!currentAccount.value)
-    return
-  editingAccount.value = currentAccount.value
-  showAccountModal.value = true
-}
-
-async function handleAccountSaved() {
-  showAccountModal.value = false
-  editingAccount.value = null
-  await accountStore.fetchAccounts()
-  if (currentAccountId.value)
-    await refreshCurrentAccount()
-}
-
 async function startAccount() {
   if (!currentAccount.value?.id)
-    return openAccountModal()
+    return editAccount()
   if (actionLoading.value)
     return
   if (needsCode.value)
-    return reloginAccount()
+    return editAccount(currentAccount.value)
   const id = String(currentAccount.value.id)
   actionLoading.value = true
   try {
@@ -241,8 +228,8 @@ async function startAccount() {
   catch (error: any) {
     if (error?.response?.data?.errorType === 'relogin_required') {
       await accountStore.fetchAccounts()
-      if (id === currentAccountId.value)
-        reloginAccount()
+      if (id === currentAccountId.value && currentAccount.value)
+        editAccount(currentAccount.value)
       return
     }
     toast.error(error?.message || '启动失败')
@@ -252,45 +239,40 @@ async function startAccount() {
   }
 }
 
-async function stopAccount() {
-  if (!currentAccountId.value || actionLoading.value)
+function requestAction(stopping: boolean) {
+  const id = currentAccount.value?.id
+  if (!id || actionLoading.value)
     return
-  actionLoading.value = true
-  try {
-    await accountStore.stopAccount(currentAccountId.value)
-    toast.success('已停止托管')
-  }
-  catch (error: any) {
-    toast.error(error?.message || '停止托管失败')
-  }
-  finally {
-    actionLoading.value = false
-  }
-}
-
-function requestHarvest() {
-  if (!currentAccount.value?.id)
-    return openAccountModal()
   confirmConfig.value = {
     show: true,
-    title: '一键收菜',
-    message: `确定要收获 ${accountName.value} 当前所有成熟作物吗？`,
-    accountId: String(currentAccount.value.id),
+    stopping,
+    title: stopping ? '停止托管' : '一键收菜',
+    message: stopping
+      ? `停止「${accountName.value}」的托管？下次启动时可能需要重新扫码。`
+      : `确定收获「${accountName.value}」的所有成熟作物吗？`,
+    accountId: String(id),
   }
 }
 
 async function confirmAction() {
-  const id = confirmConfig.value.accountId
+  const { accountId: id, stopping } = confirmConfig.value
   if (actionLoading.value || !id || id !== currentAccountId.value)
     return
   actionLoading.value = true
   try {
+    if (stopping) {
+      await accountStore.stopAccount(id)
+      if (id === currentAccountId.value)
+        toast.success('已停止托管')
+      return
+    }
     const result = await farmStore.operate(id, 'harvest')
     if (id === currentAccountId.value && result)
       toast.success(result.hadWork ? '成熟作物已收获' : '当前没有可收获的作物')
   }
   catch (error: any) {
-    toast.error(error?.message || '收获失败')
+    if (id === currentAccountId.value)
+      toast.error(error?.message || (stopping ? '停止托管失败' : '收获失败'))
   }
   finally {
     actionLoading.value = false
@@ -298,36 +280,9 @@ async function confirmAction() {
   }
 }
 
-function handleTask(action: string) {
-  if (action === 'account')
-    return openAccountModal()
-  if (action === 'start')
-    return startAccount()
-  if (action === 'ranch')
-    return goRanch()
-  if (action === 'harvest')
-    return requestHarvest()
-  return goFarm()
-}
-
-function handleChecklistAction(action: string) {
-  if (action === 'account')
-    return openAccountModal()
-  if (action === 'start')
-    return startAccount()
-  if (action === 'ranch')
-    return goRanch()
-  return goFarm()
-}
-
 function dismissChecklist() {
   checklistDismissed.value = true
   localStorage.setItem(storageKey('home_checklist_dismissed_v1'), '1')
-}
-
-function finishWelcome() {
-  welcomeVisible.value = false
-  localStorage.setItem(storageKey('welcome_v1_done'), '1')
 }
 
 async function refreshCurrentAccount() {
@@ -346,14 +301,12 @@ watch(currentAccountId, () => {
   farmStore.resetLandState()
   ranchStore.reset()
 }, { immediate: true, flush: 'sync' })
-watch(currentAccountConnected, (connected) => {
+watch([currentAccountId, currentAccountConnected], ([, connected]) => {
   if (connected)
     void refreshCurrentAccount()
 }, { immediate: true })
 
 onMounted(() => {
-  if (userStore.isTenant && localStorage.getItem(storageKey('welcome_v1_done')) !== '1')
-    welcomeVisible.value = true
   void api.get('/api/announcement', { skipErrorToast: true } as any)
     .then(({ data }) => { if (data?.ok && data.data?.content) announcement.value = data.data })
     .catch(() => { announcement.value = null })
@@ -361,525 +314,555 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="home-page page-stack flex flex-col gap-4">
-    <section v-if="announcement" class="farm-card rounded-2xl p-4 sm:p-5" aria-label="管理员公告">
-      <div class="flex items-center gap-2 text-sm font-semibold"><span class="i-carbon-notification text-[var(--ui-primary)]" /> 管理员公告</div>
-      <p class="mt-2 whitespace-pre-wrap break-words text-sm text-gray-600 leading-6 dark:text-gray-300">{{ announcement.content }}</p>
+  <div class="home-page">
+    <section v-if="showExpiry && expiresAt" class="home-notice" aria-label="账号有效期">
+      <span class="i-carbon-time" />
+      <div class="min-w-0 flex-1">
+        <strong>{{ remaining <= 0 ? '使用期限已到期' : '使用期限即将到期' }}</strong>
+        <p>{{ formatTime(expiresAt) }} 到期</p>
+      </div>
+      <RouterLink class="section-link" :to="remaining <= 0 ? '/renew?expired=1' : '/renew'">使用续费码</RouterLink>
     </section>
-    <section class="hero-card farm-card rounded-2xl p-5 sm:p-6">
-      <div class="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div class="text-xs text-gray-500 dark:text-gray-400">
-            {{ todayLabel }}
-          </div>
-          <h1 class="mt-1 text-2xl text-gray-900 font-bold dark:text-gray-100">
-            {{ greeting }}，{{ userStore.username || '朋友' }}
-          </h1>
-          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            <span class="hero-pill">{{ hasAccount ? accountName : '还没有添加游戏账号' }}</span>
-            <span v-if="hasAccount" class="hero-pill" :class="{ 'hero-pill--on': currentPhase === 'online' }">
-              {{ hostingLabel(currentPhase) }}
+    <section v-if="announcement" class="home-notice announcement" aria-label="管理员公告">
+      <span class="i-carbon-notification" />
+      <p>{{ announcement.content }}</p>
+    </section>
+
+    <p v-if="!hasAccount && accountStore.loading" class="loading" role="status">正在读取游戏账号…</p>
+    <section v-else-if="!hasAccount" class="welcome inset-group">
+      <FarmScene />
+      <div class="welcome-body">
+        <h2>添加第一个游戏账号</h2>
+        <p>使用 QQ、微信扫码或输入登录 Code。连接成功后，就能在这里查看农场和牧场。</p>
+        <BaseButton variant="primary" size="lg" block @click="editAccount()">
+          添加游戏账号
+        </BaseButton>
+        <RouterLink class="section-link" to="/settings?tab=automation">查看托管设置</RouterLink>
+      </div>
+    </section>
+
+    <template v-else>
+      <section class="profile inset-group" aria-label="当前账号">
+        <div class="profile-main">
+          <button type="button" class="profile-account" aria-haspopup="dialog" aria-label="切换游戏账号" @click="pickAccount">
+            <AccountAvatar :account="currentAccount" :size="52" />
+            <span class="min-w-0">
+              <span class="profile-title">
+                <strong>{{ accountName }}</strong>
+                <span class="i-carbon-chevron-down" />
+              </span>
+              <span class="profile-meta">
+                <span v-if="currentAccount?.platform">{{ getPlatformLabel(currentAccount.platform) }}</span>
+                <span v-if="level">Lv.{{ level }}</span>
+                <span class="account-state" :class="{ 'is-online': currentPhase === 'online', 'needs-login': needsCode }">
+                  {{ hostingLabel(currentPhase) }}
+                </span>
+              </span>
             </span>
-            <span v-if="realtimeConnected" class="hero-pill">实时连接正常</span>
-          </div>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <BaseButton variant="primary" size="sm" @click="openAccountModal">
-            <span class="i-carbon-add" />
-            添加账号
-          </BaseButton>
-          <BaseButton v-if="showStart" variant="secondary" size="sm" :loading="actionLoading" @click="startAccount">
-            {{ needsCode ? '重新登录' : currentPhase === 'offline' ? '重试连接' : '启动托管' }}
-          </BaseButton>
-          <BaseButton v-if="currentHosting?.runEnabled" variant="ghost" size="sm" :loading="actionLoading" @click="stopAccount">
-            停止托管
-          </BaseButton>
-        </div>
-      </div>
-    </section>
-
-    <section v-if="showExpiry && expiresAt" class="flex flex-wrap items-center justify-between gap-3 farm-card rounded-xl p-4" aria-label="租户有效期">
-      <div>
-        <div class="text-sm font-semibold">
-          {{ remaining <= 0 ? '使用期限已到期' : '使用期限即将到期' }}
-        </div>
-        <div class="mt-1 text-xs text-gray-500">
-          到期时间 {{ formatTime(expiresAt) }}
-        </div>
-      </div>
-      <BaseButton variant="secondary" size="sm" :to="remaining <= 0 ? '/renew?expired=1' : '/renew'">
-        使用续费码
-      </BaseButton>
-    </section>
-
-    <section v-if="showChecklist" class="farm-card rounded-2xl p-4 sm:p-5">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 class="text-base text-gray-900 font-bold dark:text-gray-100">
-            开始使用
-          </h2>
-          <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-            完成这几步，农场和牧场就会自动运转起来
-          </p>
-        </div>
-        <div class="flex items-center gap-2">
-          <span class="text-xs text-gray-500">{{ checklistDone }} / {{ checklist.length }}</span>
-          <button type="button" class="text-xs text-gray-400 hover:text-gray-600" @click="dismissChecklist">
-            不再显示
           </button>
-        </div>
-      </div>
-      <div class="grid grid-cols-1 mt-4 gap-2 sm:grid-cols-2 xl:grid-cols-4">
-        <div
-          v-for="(step, index) in checklist"
-          :key="step.key"
-          class="checklist-step"
-          :class="{ 'checklist-step--done': step.done }"
-        >
-          <div class="checklist-step__index">
-            <span v-if="step.done" class="i-carbon-checkmark" />
-            <span v-else>{{ index + 1 }}</span>
-          </div>
-          <div class="min-w-0 flex-1">
-            <div class="checklist-step__title">
-              {{ step.title }}
-            </div>
-            <p class="checklist-step__desc">
-              {{ step.description }}
-            </p>
-            <button
-              v-if="!step.done"
-              type="button"
-              class="checklist-step__action"
-              @click="handleChecklistAction(step.action)"
-            >
-              {{ step.actionLabel }} →
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <section class="game-card farm-card rounded-2xl p-5">
-        <div class="flex items-start justify-between gap-3">
-          <div>
-            <div class="game-card__kicker">
-              农场
-            </div>
-            <h2 class="mt-1 text-xl text-gray-900 font-bold dark:text-gray-100">
-              {{ !hasAccount ? '添加账号后开始' : harvestable > 0 ? `${harvestable} 块地可以收获` : '农场正在生长' }}
-            </h2>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ landCount ? `${landCount} 块土地 · ${growing} 块生长中 · ${emptyLands} 块空闲` : '添加账号后会自动读取土地状态' }}
-            </p>
-          </div>
-          <div class="game-card__icon i-carbon-sprout" />
-        </div>
-        <div class="mt-4 flex flex-wrap gap-2">
-          <BaseButton variant="primary" size="sm" :disabled="!hasAccount || !harvestable" :loading="actionLoading" @click="requestHarvest">
-            一键收菜
-          </BaseButton>
-          <BaseButton variant="secondary" size="sm" @click="goFarm">
-            进入农场
-          </BaseButton>
-        </div>
-      </section>
-
-      <section class="game-card game-card--ranch farm-card rounded-2xl p-5">
-        <div class="flex items-start justify-between gap-3">
-          <div>
-            <div class="game-card__kicker">
-              牧场
-            </div>
-            <h2 class="mt-1 text-xl text-gray-900 font-bold dark:text-gray-100">
-              {{ !hasAccount ? '添加账号后开始' : ranchCanFeed > 0 ? `${ranchCanFeed} 只动物可以喂养` : '牧场状态平稳' }}
-            </h2>
-            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              {{ ranchLoading ? '正在读取牧场状态…' : ranchAnimals.length ? `${ranchAnimals.length} 只动物 · ${ranchCanHarvest} 只可收获` : '进入牧场查看动物与设施' }}
-            </p>
-          </div>
-          <div class="game-card__icon i-carbon-pet-image-o" />
-        </div>
-        <div class="mt-4 flex flex-wrap gap-2">
-          <BaseButton variant="secondary" size="sm" @click="goRanch">
-            进入牧场
-          </BaseButton>
-        </div>
-      </section>
-    </div>
-
-    <div class="grid grid-cols-1 gap-4 xl:grid-cols-[1.1fr_0.9fr]">
-      <section class="farm-card rounded-2xl p-5">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="text-base text-gray-900 font-bold dark:text-gray-100">
-            今日待办
-          </h2>
-          <span class="text-xs text-gray-500">{{ tasks.length }} 项</span>
-        </div>
-        <div class="mt-3 space-y-2">
-          <div v-for="task in tasks" :key="task.key" class="todo-row">
-            <span class="todo-row__dot" />
-            <span class="min-w-0 flex-1 text-sm">{{ task.text }}</span>
-            <button type="button" class="todo-row__action" @click="handleTask(task.action)">
-              {{ task.label }}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section class="farm-card rounded-2xl p-5">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="text-base text-gray-900 font-bold dark:text-gray-100">
-            我的账号
-          </h2>
-          <BaseButton variant="text" size="sm" @click="openAccountModal">
-            添加
-          </BaseButton>
-        </div>
-        <div v-if="hasAccount" class="mt-3">
-          <div class="flex items-center justify-between gap-3">
-            <div class="min-w-0">
-              <div class="truncate text-sm font-medium">
-                {{ accountName }}
-              </div>
-              <div class="mt-0.5 text-xs text-gray-500">
-                <span v-if="level">Lv.{{ level }} · </span>{{ hostingLabel(currentPhase) }}
-              </div>
-            </div>
-            <BaseButton v-if="showStart" variant="secondary" size="sm" :loading="actionLoading" @click="startAccount">
-              {{ needsCode ? '重新登录' : currentPhase === 'offline' ? '重试' : '启动' }}
+          <div class="profile-controls">
+            <BaseButton v-if="showStart" variant="primary" :loading="actionLoading" @click="startAccount">
+              {{ needsCode ? '重新登录' : currentPhase === 'offline' ? '重试连接' : '启动托管' }}
             </BaseButton>
-          </div>
-          <p v-if="lastIssue || needsCode" class="mt-3 border rounded-lg px-3 py-2 text-xs text-gray-600 dark:text-gray-300">
-            {{ currentPhase === 'queued' ? '正在尝试恢复托管，请稍候。' : lastIssue ? issueLabels[lastIssue.reason] : '当前没有可用的登录 Code，请重新扫码或输入新的 Code。' }}
-            <span v-if="needsCode && (lastIssue?.reason === 'disconnected' || lastIssue?.reason === 'worker_failed')"> 请更新登录 Code 后重试。</span>
-            <time v-if="lastIssue" class="block pt-1 text-gray-500">{{ formatTime(lastIssue.at) }}</time>
-          </p>
-          <div class="grid grid-cols-2 mt-4 gap-2">
-            <div class="stat-tile">
-              <span class="stat-tile__label">金币</span>
-              <strong class="stat-tile__value">{{ formatNumber(gold) }}</strong>
-            </div>
-            <div class="stat-tile">
-              <span class="stat-tile__label">钻石</span>
-              <strong class="stat-tile__value">{{ formatNumber(diamond) }}</strong>
-            </div>
+            <button
+              v-if="currentHosting?.runEnabled" class="section-link" type="button" :disabled="actionLoading"
+              @click="requestAction(true)"
+            >
+              停止托管
+            </button>
           </div>
         </div>
-        <div v-else class="mt-4 border rounded-xl border-dashed p-6 text-center dark:border-gray-700">
-          <div class="text-sm text-gray-500">
-            还没有游戏账号
+
+        <div v-if="(lastIssue || needsCode) && currentPhase !== 'online'" class="issue" role="status">
+          {{ currentPhase === 'queued' ? '正在尝试恢复托管，请稍候。' : lastIssue ? issueLabels[lastIssue.reason] : '请重新扫码或输入新的登录 Code。' }}
+          <time v-if="lastIssue">{{ formatTime(lastIssue.at) }}</time>
+        </div>
+        <div v-if="currentAccountConnected" class="profile-balance">
+          <div>
+            <span>金币</span>
+            <strong>{{ formatNumber(gold) }}</strong>
           </div>
-          <BaseButton class="mt-3" variant="primary" size="sm" @click="openAccountModal">
-            添加游戏账号
-          </BaseButton>
+          <div>
+            <span>钻石</span>
+            <strong>{{ formatNumber(diamond) }}</strong>
+          </div>
+          <div>
+            <span>土地</span>
+            <strong>{{ farmReady ? lands.length : '—' }}</strong>
+          </div>
+          <div>
+            <span>动物</span>
+            <strong>{{ ranchReady ? ranchAnimals.length : '—' }}</strong>
+          </div>
+        </div>
+        <div class="profile-footer">
+          <button type="button" class="section-link" @click="editAccount()"><span class="i-carbon-add" />添加账号</button>
+          <RouterLink class="section-link" to="/settings?tab=account">管理 {{ accounts.length }} 个账号</RouterLink>
         </div>
       </section>
-    </div>
 
-    <section v-if="recentLogs.length" class="farm-card rounded-2xl p-5">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-base text-gray-900 font-bold dark:text-gray-100">
-          最近动态
-        </h2>
-        <button type="button" class="text-xs text-gray-400 hover:text-gray-600" @click="goFarmOverview">
-          查看全部
-        </button>
-      </div>
-      <div class="mt-3 space-y-2">
-        <div v-for="(log, index) in recentLogs" :key="index" class="log-row">
-          <span class="log-row__time">{{ log.time }}</span>
-          <span class="min-w-0 flex-1 truncate">{{ log.msg }}</span>
-        </div>
-      </div>
-    </section>
+      <div class="home-grid">
+        <section v-if="currentAccountConnected" class="home-tasks">
+          <div class="section-heading">
+            <h2>今日待办</h2>
+            <button
+              type="button" class="section-link" :disabled="farmStore.loading || ranchLoading || actionLoading"
+              :aria-busy="farmStore.loading || ranchLoading" @click="refreshCurrentAccount"
+            >
+              <span class="i-carbon-renew" />刷新
+            </button>
+          </div>
+          <div class="inset-group">
+            <div v-for="task in tasks" :key="task.key" class="inset-row task">
+              <span class="task-dot" />
+              <span class="min-w-0 flex-1">{{ task.text }}</span>
+              <button
+                type="button" class="section-link" :disabled="actionLoading"
+                @click="task.action === 'harvest' ? requestAction(false) : goRanch()"
+              >
+                {{ task.label }}
+              </button>
+            </div>
+            <div v-if="!tasks.length" class="inset-row empty-task" role="status">
+              <span v-if="farmStore.loading || ranchLoading">正在更新待办…</span>
+              <span v-else-if="farmStore.error || ranchStore.error">部分数据读取失败，请刷新重试。</span>
+              <template v-else>
+                <span class="i-carbon-checkmark-filled" />
+                <span>暂时没有待办</span>
+              </template>
+            </div>
+          </div>
+        </section>
 
-    <AccountModal :show="showAccountModal" :edit-data="editingAccount" @close="showAccountModal = false" @saved="handleAccountSaved" />
+        <section class="home-destinations">
+          <div class="section-heading">
+            <h2>我的农场</h2>
+            <RouterLink class="section-link" to="/settings?tab=automation">托管设置</RouterLink>
+          </div>
+          <div class="inset-group">
+            <button class="inset-row destination" type="button" @click="goFarm">
+              <span class="destination-icon farm"><span class="i-carbon-sprout" /></span>
+              <span><strong>农场</strong><small>{{ farmSummary }}</small></span>
+              <span class="i-carbon-chevron-right" />
+            </button>
+            <button class="inset-row destination" type="button" @click="goRanch">
+              <span class="destination-icon ranch"><span class="i-farm-barn" /></span>
+              <span><strong>牧场</strong><small>{{ ranchSummary }}</small></span>
+              <span class="i-carbon-chevron-right" />
+            </button>
+            <RouterLink class="inset-row destination" to="/pet-travel">
+              <span class="destination-icon trip"><span class="i-carbon-earth" /></span>
+              <span><strong>宠物旅行</strong><small>游历、信件与明信片</small></span>
+              <span class="i-carbon-chevron-right" />
+            </RouterLink>
+            <RouterLink class="inset-row destination" to="/activity">
+              <span class="destination-icon events"><span class="i-carbon-events" /></span>
+              <span><strong>活动中心</strong><small>查看活动与可领奖励</small></span>
+              <span class="i-carbon-chevron-right" />
+            </RouterLink>
+          </div>
+          <div v-if="nextStep" class="next-step">
+            <button class="section-link" type="button" @click="nextStep.action">{{ nextStep.label }}</button>
+            <button class="dismiss-step" type="button" aria-label="不再显示使用提示" @click="dismissChecklist"><span class="i-carbon-close" /></button>
+          </div>
+        </section>
+
+        <section class="home-logs">
+          <div class="section-heading">
+            <h2>最近动态</h2>
+            <RouterLink class="section-link" to="/">查看全部</RouterLink>
+          </div>
+          <div class="inset-group">
+            <div v-for="(log, index) in recentLogs" :key="index" class="inset-row log-row">
+              <time :title="log.time">{{ String(log.time || '').split(' ').pop() }}</time>
+              <span>{{ log.msg }}</span>
+            </div>
+            <p v-if="!recentLogs.length" class="inset-row log-row">
+              {{ snapshotPending ? '还没有收到这次托管的动态' : '暂无托管动态' }}
+            </p>
+          </div>
+          <div class="connection-line">
+            <span>{{ todayLabel }}</span>
+            <button
+              v-if="snapshotPending || statusStore.error" type="button" class="section-link"
+              :disabled="statusStore.loading" @click="statusStore.fetchStatus(currentAccountId)"
+            >
+              <span class="i-carbon-renew" />{{ updatesLabel }}
+            </button>
+            <span v-else>{{ updatesLabel }}</span>
+          </div>
+        </section>
+      </div>
+    </template>
+
     <ConfirmModal
       :show="confirmConfig.show"
       :title="confirmConfig.title"
       :message="confirmConfig.message"
-      confirm-text="确认收获"
+      :type="confirmConfig.stopping ? 'danger' : 'primary'"
+      :confirm-text="confirmConfig.stopping ? '停止托管' : '确认收获'"
       :loading="actionLoading"
       @confirm="confirmAction"
       @cancel="confirmConfig.show = false"
     />
-
-    <NModal :show="welcomeVisible" :mask-closable="false" @update:show="value => !value && finishWelcome()">
-      <NCard class="welcome-card" role="dialog" aria-modal="true" :bordered="false">
-        <div class="text-center">
-          <div class="welcome-icon i-carbon-sprout" />
-          <h2 class="mt-3 text-xl text-gray-900 font-bold dark:text-gray-100">
-            欢迎使用农场助手
-          </h2>
-          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            三步就能开始：添加账号 → 启动托管 → 去收菜
-          </p>
-        </div>
-        <div class="mt-5 space-y-2">
-          <div class="welcome-step">
-            <span class="welcome-step__num">1</span>
-            <div>
-              <strong>添加游戏账号</strong>
-              <p>支持 QQ / 微信扫码，也可以粘贴 Code</p>
-            </div>
-          </div>
-          <div class="welcome-step">
-            <span class="welcome-step__num">2</span>
-            <div>
-              <strong>启动自动托管</strong>
-              <p>加入账号后自动启动，收菜和好友巡查会按策略执行</p>
-            </div>
-          </div>
-          <div class="welcome-step">
-            <span class="welcome-step__num">3</span>
-            <div>
-              <strong>去农场和牧场</strong>
-              <p>首页会显示成熟土地和待喂养动物，点一下就能处理</p>
-            </div>
-          </div>
-        </div>
-        <div class="mt-5 flex justify-end gap-2">
-          <BaseButton variant="secondary" size="sm" @click="finishWelcome">
-            先看看
-          </BaseButton>
-          <BaseButton variant="primary" size="sm" @click="finishWelcome(); openAccountModal()">
-            开始添加账号
-          </BaseButton>
-        </div>
-      </NCard>
-    </NModal>
   </div>
 </template>
 
 <style scoped>
 .home-page {
-  max-width: 1480px;
-  margin-inline: auto;
-}
-
-.hero-card {
-  position: relative;
-  overflow: hidden;
-  background:
-    radial-gradient(120% 150% at 100% 0%, rgba(var(--ui-primary-rgb), 0.12), transparent 55%), var(--ui-surface);
-}
-
-.hero-card::after {
-  position: absolute;
-  right: -40px;
-  bottom: -70px;
-  width: 210px;
-  height: 210px;
-  border-radius: 50%;
-  background: rgba(var(--ui-primary-rgb), 0.08);
-  content: '';
-}
-
-.hero-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: 999px;
-  color: var(--ui-muted);
-  background: var(--ui-surface-soft);
-  font-size: 11px;
-}
-
-.hero-pill--on {
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-}
-
-.checklist-step {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--ui-border);
-  border-radius: 12px;
-  background: var(--ui-surface-soft);
-}
-
-.checklist-step--done {
-  opacity: 0.68;
-}
-
-.checklist-step__index {
   display: grid;
-  width: 24px;
-  height: 24px;
-  flex: none;
-  place-items: center;
-  border-radius: 8px;
-  color: var(--ui-primary-on-fill);
-  background: var(--ui-primary-fill);
-  font-size: 12px;
-  font-weight: 700;
+  gap: 18px;
+  color: var(--ui-ink);
 }
 
-.checklist-step--done .checklist-step__index {
-  color: var(--ui-primary);
+.home-notice,
+.profile-account,
+.profile-main,
+.profile-controls,
+.profile-meta,
+.profile-title,
+.profile-footer,
+.next-step,
+.connection-line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.home-notice {
+  padding: 10px var(--group-inset);
+  background: var(--ui-warning-soft);
+  border-radius: var(--ui-radius-card);
+}
+
+.home-notice > span {
+  flex: none;
+  font-size: 18px;
+  color: var(--ui-warning);
+}
+
+.announcement {
+  align-items: flex-start;
+  max-height: 160px;
+  padding-block: 14px;
+  overflow-y: auto;
+  line-height: 1.6;
   background: var(--ui-primary-soft);
 }
 
-.checklist-step__title {
-  color: var(--ui-ink);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.checklist-step__desc {
-  margin: 3px 0 0;
-  color: var(--ui-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.checklist-step__action {
-  margin-top: 6px;
-  padding: 0;
-  border: 0;
+.announcement > span {
   color: var(--ui-primary);
-  background: transparent;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
 }
 
-.game-card {
-  position: relative;
+.announcement p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.welcome {
   overflow: hidden;
+  width: min(100%, 480px);
+  margin: clamp(8px, 6vh, 66px) auto;
 }
 
-.game-card--ranch {
-  background:
-    radial-gradient(120% 120% at 100% 0%, rgba(var(--ui-teal-rgb, 47, 133, 124), 0.12), transparent 55%),
-    var(--ui-surface);
+.welcome-body {
+  padding: 24px clamp(20px, 4vw, 32px) 14px;
+  text-align: center;
 }
 
-.game-card__kicker {
+.welcome h2 {
+  font-size: 21px;
+  font-weight: var(--fw-650);
+}
+
+.welcome p {
+  margin: 10px auto 22px;
+  max-width: 24em;
+  color: var(--ui-muted);
+  line-height: 1.7;
+}
+
+.welcome .section-link {
+  margin-top: 6px;
+}
+
+.profile {
+  padding: var(--group-inset) var(--group-inset) 2px;
+}
+
+.profile-main,
+.profile-footer,
+.next-step,
+.connection-line {
+  justify-content: space-between;
+}
+
+.profile-main {
+  padding-bottom: 18px;
+}
+
+.profile-account {
+  text-align: left;
+}
+
+.profile-title {
+  gap: 6px;
+}
+
+.profile-title strong {
+  min-width: 0;
+  font-size: clamp(18px, 2vw, 21px);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-title > span {
+  flex: none;
   color: var(--ui-primary);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
 }
 
-.game-card__icon {
+.profile-meta {
+  margin-top: 4px;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.account-state.is-online {
+  color: var(--ui-success);
+}
+
+.account-state.needs-login {
+  color: var(--ui-warning);
+}
+
+.profile-controls {
+  flex: none;
+}
+
+.profile-controls .section-link {
+  color: var(--ui-muted);
+}
+
+.profile-controls .section-link:hover {
+  color: var(--ui-danger);
+}
+
+.profile-balance {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.3fr) repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px 0;
+  border-top: 1px solid var(--ui-border);
+}
+
+.profile-balance div {
+  min-width: 0;
+}
+
+.profile-balance span {
+  display: block;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.profile-balance strong {
+  display: block;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(19px, 2.1vw, 26px);
+  font-weight: var(--fw-650);
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+.profile-footer {
+  min-height: 50px;
+  border-top: 1px solid var(--ui-border);
+}
+
+.issue {
+  margin-bottom: 16px;
+  color: var(--ui-warning);
+  line-height: 1.65;
+}
+
+.issue time {
+  display: block;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.home-grid {
+  display: grid;
+  min-width: 0;
+  gap: 16px 24px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto 1fr;
+}
+
+.home-destinations {
+  grid-column: 1;
+  grid-row: 1 / 3;
+}
+
+.home-tasks,
+.home-logs {
+  grid-column: 2;
+}
+
+.destination {
+  color: var(--ui-ink);
+  text-align: left;
+  text-decoration: none;
+  min-height: 72px;
+}
+
+button.destination {
+  width: calc(100% - var(--group-inset));
+}
+
+.destination strong {
+  font-size: 15px;
+  font-weight: var(--fw-600);
+}
+
+.destination small {
+  display: block;
+  margin-top: 3px;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+
+.destination-icon {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 10px;
+  font-size: 19px;
+  color: #fff;
+}
+
+.farm { background: #248557; }
+.ranch { background: #b16b20; }
+.trip { background: #3378bd; }
+.events { background: #bf5469; }
+
+.destination .i-carbon-chevron-right {
+  margin-left: auto;
+  flex: none;
+  color: var(--ui-subtle);
+}
+
+.destination:hover strong,
+.destination:hover .i-carbon-chevron-right {
   color: var(--ui-primary);
-  font-size: 34px;
-  opacity: 0.85;
 }
 
-.todo-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
-  border-radius: 9px;
-  background: var(--ui-surface-soft);
+.task {
+  padding-block: 5px;
 }
 
-.todo-row__dot {
-  width: 6px;
-  height: 6px;
+.task-dot {
+  width: 7px;
+  height: 7px;
   flex: none;
   border-radius: 50%;
   background: var(--ui-primary);
 }
 
-.todo-row__action {
-  padding: 0;
-  border: 0;
-  color: var(--ui-primary);
-  background: transparent;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.stat-tile {
-  padding: 10px;
-  border-radius: 10px;
-  background: var(--ui-surface-soft);
-}
-
-.stat-tile__label {
-  display: block;
+.empty-task,
+.loading {
+  min-height: 70px;
   color: var(--ui-muted);
-  font-size: 11px;
 }
 
-.stat-tile__value {
-  display: block;
-  margin-top: 2px;
-  color: var(--ui-ink);
+.empty-task .i-carbon-checkmark-filled {
+  color: var(--ui-success);
   font-size: 18px;
 }
 
 .log-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: baseline;
+  min-height: 50px;
+  padding-block: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.log-row time,
+p.log-row,
+.connection-line {
   color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.log-row__time {
-  flex: none;
-  color: var(--ui-subtle);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-}
-
-.welcome-card {
-  width: min(460px, calc(100vw - 32px));
-}
-
-.welcome-icon {
-  display: inline-grid;
-  width: 54px;
-  height: 54px;
-  place-items: center;
-  border-radius: 18px;
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-  font-size: 28px;
-}
-
-.welcome-step {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--ui-surface-soft);
-}
-
-.welcome-step__num {
-  display: grid;
-  width: 22px;
-  height: 22px;
-  flex: none;
-  place-items: center;
-  border-radius: 7px;
-  color: var(--ui-primary-on-fill);
-  background: var(--ui-primary-fill);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.welcome-step strong {
-  color: var(--ui-ink);
   font-size: 13px;
 }
 
-.welcome-step p {
-  margin: 2px 0 0;
+.log-row time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.connection-line {
+  flex-wrap: wrap;
+  padding: 12px 4px 0;
+}
+
+.next-step {
+  padding-left: 4px;
+}
+
+.dismiss-step {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
   color: var(--ui-muted);
-  font-size: 11px;
-  line-height: 1.5;
+}
+
+.section-link:disabled {
+  opacity: 0.55;
+}
+
+@media (max-width: 760px) {
+  .home-page,
+  .home-grid {
+    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-grid > section {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .profile-controls {
+    flex-direction: column;
+    gap: 0;
+    align-items: flex-end;
+  }
+
+  .profile-account {
+    gap: 10px;
+  }
+
+  .profile-balance {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    gap: 8px 14px;
+    padding-block: 14px;
+  }
+
+  .profile-balance strong {
+    font-size: 18px;
+  }
+
+  .destination {
+    min-height: 66px;
+  }
 }
 </style>

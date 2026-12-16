@@ -75,6 +75,11 @@ api.interceptors.response.use((response) => {
   if (axios.isCancel(error) || error?.code === 'ERR_CANCELED')
     return Promise.reject(error)
 
+  // 上一次登录的迟到响应不能让当前用户退出或显示上一位租户的错误消息。
+  const sentToken = error.config?.headers?.['x-admin-token']
+  if (sentToken && sentToken !== tokenRef.value)
+    return Promise.reject(error)
+
   const toast = useToastStore()
   const appUpdate = useAppUpdateStore()
   const isLoginRequest = String(error.config?.url || '').includes('/api/login')

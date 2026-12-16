@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { NDrawer, NDrawerContent } from 'naive-ui/es/drawer'
+import { useUserStore } from '@/stores/user'
 
 defineProps<{
   show: boolean
@@ -9,12 +10,26 @@ const emit = defineEmits<{
   (e: 'update:show', value: boolean): void
 }>()
 
+const user = useUserStore()
 const sections = [
+  {
+    key: 'admin',
+    icon: 'i-carbon-user-admin',
+    title: '邀请与续费',
+    body: '从管理控制台生成激活码，之后仍可在「用户与激活码」里查找和复制。给已有用户续费时，在用户名旁点「管理」。',
+    owner: true,
+  },
   {
     key: 'account',
     icon: 'i-carbon-user-multiple',
     title: '添加游戏账号',
-    body: '点击左侧或首页的「添加账号」，选择 QQ / 微信扫码，或粘贴游戏登录 Code。添加成功后账号会自动启动。',
+    body: '在「设置」的「账号管理」中添加游戏账号。可选择 QQ、微信扫码或粘贴游戏登录 Code。',
+  },
+  {
+    key: 'switch',
+    icon: 'i-carbon-renew',
+    title: '切换与重新登录',
+    body: '点侧栏或手机顶部的游戏头像切换账号。若账号掉线，点这个账号旁的「重新登录」，无需删除重建。',
   },
   {
     key: 'start',
@@ -30,7 +45,7 @@ const sections = [
   },
   {
     key: 'ranch',
-    icon: 'i-carbon-pet-image-o',
+    icon: 'i-farm-barn',
     title: '牧场照料',
     body: '进入「牧场」查看动物状态。首页会提示可喂养、可收获和需要清理的动物，点「进入牧场」处理。',
   },
@@ -47,7 +62,7 @@ const sections = [
   <NDrawer :show="show" width="min(420px, 100vw)" placement="right" @update:show="value => emit('update:show', value)">
     <NDrawerContent title="使用帮助" closable>
       <div class="space-y-3">
-        <div v-for="item in sections" :key="item.key" class="help-item">
+        <div v-for="item in sections.filter(entry => !entry.owner || user.isOwner)" :key="item.key" class="help-item">
           <span class="help-item__icon" :class="item.icon" />
           <div class="min-w-0">
             <div class="help-item__title">
@@ -59,7 +74,7 @@ const sections = [
           </div>
         </div>
         <div class="help-note">
-          还有问题？把页面截图和操作时间发给管理员，后台日志可以定位具体原因。
+          反馈问题时请注明操作时间，截图前请遮挡二维码、登录 Code、激活码和其他个人信息。
         </div>
       </div>
     </NDrawerContent>

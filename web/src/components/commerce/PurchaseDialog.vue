@@ -9,6 +9,7 @@ const props = defineProps<{
   open: boolean
   goods: MallGoodsDto | null
   limitLabel?: string
+  cap?: number
   pending?: boolean
 }>()
 
@@ -19,6 +20,7 @@ const emit = defineEmits<{
 
 const count = ref(1)
 const maxCount = computed(() => purchaseMaxCount({
+  cap: props.cap,
   limitRemaining: props.goods?.limit?.remaining ?? null,
   costs: props.goods?.isFree ? [] : [{ id: props.goods?.price?.id, count: props.goods?.price?.count, balance: props.goods?.price?.balance }],
 }))
@@ -83,7 +85,7 @@ function inputCount(event: Event) {
         <div class="purchase-row">
           <div>
             <span class="purchase-row__label">购买数量</span>
-            <small v-if="goods.limit">{{ limitLabel || '限购' }} · 还可购买 {{ maxCount }} 份</small>
+            <small v-if="goods.limit || cap === 1">{{ limitLabel || '限购' }} · 还可购买 {{ maxCount }} 份</small>
           </div>
           <div class="stepper">
             <button type="button" title="减少" aria-label="减少" :disabled="pending || count <= 1" @click="setCount(count - 1)">
@@ -104,7 +106,7 @@ function inputCount(event: Event) {
           <strong v-if="goods.isFree" class="purchase-total is-free">免费</strong>
           <strong v-else class="purchase-total" :class="{ 'is-short': insufficient }">
             <CommerceItemImage :src="goods.price.image" :alt="goods.price.name" size="sm" />
-            {{ totalCost.toLocaleString() }}
+            {{ totalCost.toLocaleString() }} {{ goods.price.name }}
           </strong>
         </div>
 

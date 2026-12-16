@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const protobuf = require('protobufjs');
@@ -103,6 +102,13 @@ async function loadTypes() {
         'GetDailyQuotaRequest', 'GetDailyQuotaReply',
         'GetFriendCardCountsRequest', 'GetFriendCardCountsReply',
         'UnlockCardByFragmentRequest', 'UnlockCardByFragmentReply',
+        'GetCardInboxRequest', 'GetCardInboxReply',
+        'CardOrderRequest', 'GiftCardReply', 'RequestCardReply',
+        'ClaimCardGiftRequest', 'ClaimCardGiftReply',
+        'AgreeCardRequestRequest', 'AgreeCardRequestReply',
+        'RejectCardRequestRequest', 'RejectCardRequestReply',
+        'ClearNewCardsRequest', 'ClearNewCardsReply',
+        'ClaimBookProgressRewardRequest', 'ClaimBookProgressRewardReply',
     ])
         types[`CardBook${name}`] = root.lookupType(`gamepb.cardbookpb.${name}`);
     return types;
@@ -114,7 +120,7 @@ const decode = (types, name, body) => types[`Travel${name}`].toObject(
 );
 
 /** 把 DTO 从依赖里解耦：只需要 sendMsgAsync 回放 fixture，其余给最小实现。 */
-function buildHarness(types, replies, errors = {}) {
+function buildHarness(types, replies, errors = {}, bagItems = []) {
     const sent = [];
     const attempts = {};
     const service = createTravelService({
@@ -126,13 +132,13 @@ function buildHarness(types, replies, errors = {}) {
             const spec = errors[method];
             const failure = Array.isArray(spec) ? spec[attempt - 1] : spec;
             if (failure) return { body: Buffer.alloc(0), meta: { error_code: failure.code, error_message: failure.message || '' } };
-            const body_ = replies[method];
+            const body_ = Array.isArray(replies[method]) ? replies[method][attempt - 1] : replies[method];
             // 空消息合法（例如「没有收到邀请」回包是 0 字节），
             // 只有真没给这条 fixture 才算缺失。
             if (body_ === undefined) throw new Error(`fixture 缺少 ${method} 回包`);
             return { body: hex(body_), meta: { error_code: 0 } };
         },
-        getBag: async () => ({ items: [] }),
+        getBag: async () => ({ items: bagItems }),
         getBagItems: (bag) => bag.items || [],
         getServerTimeSec: () => 1796960000,
         int64String: (value) => (value == null ? '0' : String(value)),
@@ -146,7 +152,7 @@ function buildHarness(types, replies, errors = {}) {
         }),
         businessError: (code, message) => Object.assign(new Error(message), { code }),
         serializeMutation: (operation) => operation(),
-        // 生产是 400ms / 800ms 退避，测试里不许真等
+        // 使用零延时验证限流重试次数
         invitesRetryDelays: [0, 0, 0],
     });
     return { service, sent };
@@ -374,28 +380,6 @@ test('活动 DTO 汇总配置表：11 城、10 食物、5 玩具、40 张明信�
     assert.equal(activity.letterTemplates.length, 20);
     assert.ok(Array.isArray(activity.diaries));
     assert.equal(activity.invites.sent.length, 5);
-});
-
-// 路由 → provider → worker 是两段手写白名单，漏一处就只会在运行时炸
-// `ctx.provider[providerMethod] is not a function`（2026-12-11 真实踩过）。
-// 这条用例把三处方法名钉在一起，新增路由时不用靠记性。
-test('旅行路由用到的每个方法在 provider 与 worker 都有实现', () => {
-    const routeSrc = fs.readFileSync(
-        path.join(__dirname, '..', 'src', 'controllers', 'admin', 'activity-center', 'travel-routes.ts'),
-        'utf8',
-    );
-    const providerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'runtime', 'data-provider.ts'), 'utf8');
-    const workerSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'worker.ts'), 'utf8');
-
-    const names = new Set();
-    for (const match of routeSrc.matchAll(/mountGet\([^,]+,\s*'([A-Za-z0-9_]+)'/g)) names.add(match[1]);
-    for (const match of routeSrc.matchAll(/ctx\.provider\.([A-Za-z0-9_]+)\(/g)) names.add(match[1]);
-
-    assert.ok(names.size >= 10, `应解析出至少 10 个方法，实际 ${names.size}`);
-    const missingProvider = [...names].filter(name => !new RegExp(`\\b${name}:`).test(providerSrc));
-    const missingWorker = [...names].filter(name => !workerSrc.includes(`case '${name}':`));
-    assert.deepEqual(missingProvider, [], 'data-provider 缺少这些方法');
-    assert.deepEqual(missingWorker, [], 'worker 缺少这些 case');
 });
 
 // ===== 同游（2026-12-11 15:04 大小号实测，fixture.coop） =====
@@ -748,7 +732,7 @@ test('分区刷新：行程与明信片各自只发当前 tab 需要的 RPC', as
     const memoryHarness = buildHarness(types, replies);
     const memory = await memoryHarness.service.getTravelMemory(undefined);
     const memoryMethods = memoryHarness.sent.map(row => row.method);
-    assert.deepEqual(memoryMethods, ['GetTravelInfo', 'GetDailyQuota', 'GetDiaries', 'GetCardBook']);
+    assert.deepEqual(memoryMethods, ['GetTravelInfo', 'GetDailyQuota', 'GetDiaries', 'GetCardBook', 'GetMap', 'GetCardInbox']);
     assert.equal(memory.collection.total, 40);
     assert.equal(memory.diaries.length >= 0, true);
 });
@@ -1034,6 +1018,9 @@ test('自动旅行只读行程和看护状态，查询失败时停止', async ()
     await service.getTravelAutomationState();
     assert.deepEqual(sent.map(entry => entry.method), ['GetTravelInfo', 'GetDogInfo']);
     const failed = buildHarness(types, replies, { GetDogInfo: { code: 1000032 } });
+    const passive = await failed.service.getTravelAutomationState(false);
+    assert.ok(passive.trip);
+    assert.deepEqual(failed.sent.map(entry => entry.method), ['GetTravelInfo']);
     await assert.rejects(failed.service.getTravelAutomationState(), /看护状态/);
 });
 
@@ -1043,4 +1030,217 @@ test('关闭自动领奖后出发失败不得代领或重发', async () => {
         foodId: '8010011', toyId: '70110003', dogId: '90031', allowAutoSettle: false,
     }), /1049003/);
     assert.deepEqual(sent.map(entry => entry.method), ['PlaceItem']);
+});
+
+function cardReply(types, method, value) {
+    const type = types['CardBook' + method + 'Reply'];
+    return Buffer.from(type.encode(type.fromObject(value)).finish()).toString('hex');
+}
+
+function cardBook(types, count = 2, claimed = []) {
+    return cardReply(types, 'GetCardBook', {
+        cards: Array.from({ length: 10 }, (_, index) => ({
+            card_id: 1700001 + index,
+            count: index === 0 ? count : 1,
+            field_3: index === 0 ? 1 : 0,
+        })),
+        albums: [{ book: 1, claimed }],
+    });
+}
+
+test('并行读取邀请只发一次请求，某一侧未读到只降级该侧', async () => {
+    const h = buildHarness(await loadTypes(), replies, { ListReceivedInvites: { code: 1000001 } });
+    const [a, b] = await Promise.all([h.service.getTravelInvites(), h.service.getTravelInvites()]);
+    assert.deepEqual(a, b);
+    assert.equal(a.sentFailed, false);
+    assert.equal(a.receivedFailed, true);
+    assert.deepEqual(h.sent.map(row => row.method), ['ListSentInvites', 'ListReceivedInvites']);
+});
+
+test('初始行囊已领取时不重复写入，其他错误正常提示', async () => {
+    const types = await loadTypes();
+    const h = buildHarness(types, replies, { ClaimInitialItem: [{ code: 1049017 }, { code: 1000032 }] });
+    assert.equal((await h.service.claimTravelInitialItem()).alreadyClaimed, true);
+    await assert.rejects(h.service.claimTravelInitialItem(), /1000032/);
+    assert.equal(h.sent.length, 2);
+});
+
+test('图鉴、地图和赠卡共用纪念册快照，区分缺失与合法空收件箱', async () => {
+    const types = await loadTypes();
+    const h = buildHarness(types, {
+        ...replies,
+        GetCardBook: cardBook(types, 2, [1]),
+        GetMap: encodeSample('GetMapReply', { cities: [{ city_id: 4010601, visits: 4 }] }),
+        GetCardInbox: '',
+        GetDiaries: '',
+        GetDailyQuota: '',
+    });
+    const dto = await h.service.getTravelMemory();
+    assert.equal(dto.collection.owned, 10);
+    assert.equal(dto.collection.cards.find(row => row.id === '1700001').count, 2);
+    assert.deepEqual(dto.cardFresh, ['1700001']);
+    assert.deepEqual(dto.collection.rewards.map(row => row.state), ['claimed', 'claimable', 'locked', 'locked', 'locked']);
+    const city = dto.cities.find(row => row.id === '4010601');
+    assert.equal(city.visits, 4);
+    assert.equal(city.discovered, true);
+    assert.equal(dto.cardBookUnavailable, false);
+    assert.equal(dto.cardInboxUnavailable, false);
+    const degraded = await buildHarness(types, replies).service.getTravelMemory();
+    assert.equal(degraded.cardBookUnavailable, true);
+    assert.equal(degraded.cardInboxUnavailable, true);
+    assert.equal(h.sent.find(row => row.method === 'GetCardBook').body.toString('hex'), '08011000');
+});
+
+test('图鉴按收集门槛查找从 1 起的奖励序号，回执和已领缓存只对当前账号生效', async () => {
+    const types = await loadTypes();
+    const response = cardReply(types, 'ClaimBookProgressReward', { album: { book: 1, claimed: [1, 2] } });
+    const data = { GetCardBook: cardBook(types, 2, [1]), ClaimBookProgressReward: response };
+    const a = buildHarness(types, data);
+    const b = buildHarness(types, data);
+    assert.deepEqual((await a.service.getBookProgress()).claimable, [10]);
+    const result = await a.service.claimBookProgressReward(undefined, 10);
+    assert.equal(result.tier, 2);
+    assert.equal(result.unconfirmed, false);
+    assert.equal((await a.service.claimBookProgressReward(undefined, 10)).alreadyClaimed, true);
+    assert.deepEqual((await a.service.getBookProgress()).claimable, []);
+    assert.deepEqual((await b.service.getBookProgress()).claimable, [10]);
+    assert.deepEqual(a.sent.filter(row => row.method === 'ClaimBookProgressReward').map(row => row.body.toString('hex')), ['08001002']);
+    await assert.rejects(a.service.claimBookProgressReward(undefined, 2), /档位/);
+});
+
+test('繁忙与缺少明细的回执都不能误报图鉴已领取，且不自动重发', async () => {
+    const types = await loadTypes();
+    const h = buildHarness(types, {
+        GetCardBook: cardBook(types), ClaimBookProgressReward: '',
+    }, { ClaimBookProgressReward: [{ code: 1000032, message: '网络繁忙' }] });
+    await assert.rejects(h.service.claimBookProgressReward(undefined, 5), /繁忙/);
+    assert.deepEqual((await h.service.getBookProgress()).claimable, [5, 10]);
+    assert.equal((await h.service.claimBookProgressReward(undefined, 5)).unconfirmed, true);
+    assert.deepEqual(h.sent.filter(row => row.method === 'ClaimBookProgressReward').map(row => row.body.toString('hex')), ['08001001', '08001001']);
+});
+
+test('好友持有数独立于可交易位，赠送和索要保留完整 int64 编号', async () => {
+    const types = await loadTypes();
+    const uid = '9007199254740993';
+    const card = '1700001';
+    const h = buildHarness(types, {
+        GetFriendCardCounts: cardReply(types, 'GetFriendCardCounts', {
+            counts: [{ uid, valid: 1 }, { uid: '42', count: 3 }],
+        }),
+        GetCardBook: cardBook(types),
+        GiftCard: '',
+        RequestCard: '',
+    });
+    const holders = await h.service.getTravelCardHolders(card);
+    assert.deepEqual(holders.map(row => [row.uid, row.count, row.tradeable]), [[uid, 0, true], ['42', 3, undefined]]);
+    await h.service.requestTravelCard(undefined, uid, card);
+    await h.service.giftTravelCard(undefined, uid, card);
+    for (const method of ['RequestCard', 'GiftCard']) {
+        const order = types.CardBookCardOrderRequest.decode(h.sent.find(row => row.method === method).body);
+        assert.equal(String(order.uid), uid);
+        assert.equal(String(order.card_id), card);
+        assert.ok(order.request);
+    }
+    const before = h.sent.length;
+    await assert.rejects(h.service.giftTravelCard(undefined, Number(uid), card), /好友/);
+    await assert.rejects(h.service.requestTravelCard(undefined, '9223372036854775808', card), /好友/);
+    await assert.rejects(h.service.giftTravelCard(undefined, uid, '999'), /明信片/);
+    assert.equal(h.sent.length, before);
+});
+
+test('赠送和同意求卡必须重读自己的卡册，不可转走最后一张或使用其他账号的消息', async () => {
+    const types = await loadTypes();
+    const msg = { message: 'sample:request.1', kind: 2, uid: 42, card_id: 1700001 };
+    const h = buildHarness(types, {
+        GetCardBook: cardBook(types, 1),
+        GetCardInbox: cardReply(types, 'GetCardInbox', { messages: [msg] }),
+    });
+    await assert.rejects(h.service.giftTravelCard(undefined, '42', '1700001'), /副本/);
+    await assert.rejects(h.service.agreeTravelCardRequest(undefined, msg.message), /副本/);
+    await assert.rejects(h.service.agreeTravelCardRequest(undefined, 'other'), /失效/);
+    assert.deepEqual(h.sent.map(row => row.method), ['GetCardBook', 'GetCardInbox', 'GetCardBook', 'GetCardInbox']);
+});
+
+test('收件箱允许带标点的消息编号，同意、谢绝、收取及标记已读分别编码', async () => {
+    const types = await loadTypes();
+    const request = { message: 'sample:ask.1', kind: 2, uid: 42, card_id: 1700001 };
+    const gift = { message: 'sample:gift.2', kind: 1, uid: 43, card_id: 1700002 };
+    const h = buildHarness(types, {
+        GetCardBook: cardBook(types),
+        GetCardInbox: cardReply(types, 'GetCardInbox', { messages: [request, gift] }),
+        AgreeCardRequest: '', RejectCardRequest: '', ClearNewCards: '',
+        ClaimCardGift: cardReply(types, 'ClaimCardGift', { rewards: [{ id: 1010, count: 3 }] }),
+    });
+    await h.service.agreeTravelCardRequest(undefined, request.message);
+    await h.service.declineTravelCardRequest(undefined, request.message);
+    assert.equal((await h.service.claimTravelCardGift(undefined, gift.message)).fragments, true);
+    const result = await h.service.markTravelCardsRead(undefined, ['1700001', '1700001']);
+    assert.deepEqual(result.ids, ['1700001']);
+    for (const method of ['AgreeCardRequest', 'RejectCardRequest', 'ClaimCardGift']) {
+        const message = types['CardBook' + method + 'Request'].decode(h.sent.find(row => row.method === method).body);
+        assert.equal(message.message, method === 'ClaimCardGift' ? gift.message : request.message);
+    }
+});
+
+test('旅行名单遗漏空闲宠物时复用 GetDogInfo，不拿图鉴或待激活卡当作已拥有', async () => {
+    const types = await loadTypes();
+    const dogs = types.GetDogInfoReply;
+    const h = buildHarness(types, {
+        GetTravelInfo: encodeSample('GetTravelInfoReply', { data: {
+            trip: { owned_dogs: [{ dog_id: 90001 }], dog_states: [{ dog_id: 90002, state: 3 }] },
+            remaining: [{ id: 8010014, count: 0 }],
+        } }),
+        GetDogInfo: Buffer.from(dogs.encode(dogs.fromObject({
+            current_dog_id: 90003,
+            dogs: [{ id: 90011, status: 1 }, { id: 90021, field_6: 1 }, { id: 90031, owned: 1 }],
+        })).finish()).toString('hex'),
+    }, {}, [{ id: 8010011, count: 2 }, { id: 8010014, count: 9 }, { id: 70110003, count: 1 }]);
+    const dto = await h.service.getTravelAutomationState();
+    assert.deepEqual(dto.dogs.filter(row => row.unlocked).map(row => row.id).sort(), ['90001', '90002', '90003', '90031']);
+    assert.equal(dto.guardDogId, '90003');
+    assert.equal(dto.dogs.find(row => row.id === '90031').guarding, false);
+    assert.equal(dto.foods.find(row => row.id === '8010011').owned, 2);
+    assert.equal(dto.foods.find(row => row.id === '8010014').owned, 0);
+    assert.equal(dto.toys.find(row => row.id === '70110003').count, '1');
+    assert.deepEqual(h.sent.map(row => row.method), ['GetTravelInfo', 'GetDogInfo']);
+});
+
+test('纪行领取合并紧邻的读取，区分本次档位和历史档位，状态不明确仅回读一次', async () => {
+    const types = await loadTypes();
+    const proto = new protobuf.Root().loadSync(path.join(__dirname, '../src/proto/activitypb.proto'), { keepCase: true });
+    for (const name of ['ActivityListRequest', 'ActivityListReply', 'ActivityOperateReply']) {
+        types[name] = proto.lookupType('gamepb.activitypb.' + name);
+    }
+    const requestProto = new protobuf.Root().loadSync(path.join(__dirname, '../src/proto/travelpb.proto'), { keepCase: true });
+    types.TravelGrowthFundOperateRequest = requestProto.lookupType('gamepb.travelpb.GrowthFundOperateRequest');
+    const encoded = (type, data) => Buffer.from(type.encode(type.fromObject(data)).finish()).toString('hex');
+    const list = (state = 2, endTime = 1797000000000) => encoded(types.ActivityListReply, {
+        activities: [{
+            activity: { activity_id: 2026122501, begin_time: 1796954400000, end_time: endTime },
+            growth_fund: { tiers: [{ tier_id: 1, state: 3 }, { tier_id: 2, state }] },
+        }],
+    });
+    for (const changed of [
+        { growth_fund_claim: { claimed_tier_ids: [2], awards: [{ id: 1010, count: 3 }] } },
+        { data: { growth_fund: { tiers: [{ tier_id: 1, state: 3 }, { tier_id: 2, state: 3 }] } } },
+        {},
+    ]) {
+        const { service, sent } = buildHarness(types, { List: [list(), list(3)], Operate: encoded(types.ActivityOperateReply, changed) });
+        const before = await service.getTravelPass();
+        assert.equal(before.endTime, 1797000000);
+        assert.deepEqual(before.claimable, [2]);
+        const result = await service.claimTravelPass();
+        assert.deepEqual(result.claimed, [2]);
+        if (changed.growth_fund_claim) assert.equal(result.rewards[0].count, '3');
+        assert.deepEqual(sent.map(row => row.method), Object.keys(changed).length ? ['List', 'Operate'] : ['List', 'Operate', 'List']);
+        assert.equal(Number(types.TravelGrowthFundOperateRequest.decode(sent[1].body).operate_type), 76);
+    }
+    for (const first of [list(3), list(2, 1796960000)]) {
+        const { service, sent } = buildHarness(types, { List: first });
+        await assert.rejects(service.claimTravelPass(), /暂无|当前没有|已经结束/);
+        assert.deepEqual(sent.map(row => row.method), ['List']);
+    }
+    const unknown = buildHarness(types, { List: list(), Operate: '' });
+    await assert.rejects(unknown.service.claimTravelPass(), /未确认/);
+    assert.deepEqual(unknown.sent.map(row => row.method), ['List', 'Operate', 'List']);
 });

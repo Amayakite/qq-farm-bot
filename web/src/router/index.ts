@@ -134,6 +134,9 @@ router.beforeEach(async (to, _from) => {
   if (userStore.userInfo?.mustChangePassword)
     return { name: 'login' }
 
+  if (!to.matched.length)
+    return userStore.homePath
+
   if ((to.meta.ownerOnly && !userStore.isOwner) || (to.meta.tenantOnly && userStore.isOwner))
     return userStore.homePath
 

@@ -73,6 +73,7 @@ export const useCommerceStore = defineStore('commerce', () => {
   const error = ref('')
   const notice = ref('')
   let requestVersion = 0
+  let purchaseVersion = 0
   let mallAccountId = ''
   let mysteryAccountId = ''
 
@@ -87,6 +88,7 @@ export const useCommerceStore = defineStore('commerce', () => {
 
   function reset() {
     requestVersion++
+    purchaseVersion++
     mall.value = null
     mystery.value = null
     mallAccountId = ''
@@ -168,8 +170,10 @@ export const useCommerceStore = defineStore('commerce', () => {
 
   async function purchaseMall(accountId: string, goods: MallGoodsDto, count: number) {
     const id = String(accountId || '').trim()
-    if (!id || purchasingGoodsId.value !== null)
+    if (!id || purchasingGoodsId.value !== null || mysteryPurchasing.value || mallLoading.value
+      || mallAccountId !== id || !isCurrent(requestVersion, id) || !mall.value?.goods.includes(goods))
       return false
+    const purchase = ++purchaseVersion
     const slotType = mall.value?.slotType || 1
     const propsShop = mall.value?.shopId === 4
     const version = requestVersion
@@ -188,15 +192,14 @@ export const useCommerceStore = defineStore('commerce', () => {
       } as any)
       if (!response.data?.ok)
         throw new Error(getApiErrorMessage(response.data, '购买失败'))
-      if (String(localStorage.getItem('current_account_id') || '') !== id)
+      if (!isCurrent(version, id))
         return false
       const catalog = response.data.data.catalog as MallCatalogDto | null
       if (catalog)
         await mergeDiamondBalance(id, catalog)
-      if (String(localStorage.getItem('current_account_id') || '') !== id)
+      if (!isCurrent(version, id))
         return false
-      if (version === requestVersion)
-        mall.value = catalog
+      mall.value = catalog
       const rewards = (response.data.data.purchase?.rewards || [])
         .map((item: CommerceItemDto) => `${item.name} x${item.count}`)
         .join('、')
@@ -204,12 +207,13 @@ export const useCommerceStore = defineStore('commerce', () => {
       return true
     }
     catch (cause: any) {
-      if (String(localStorage.getItem('current_account_id') || '') === id)
+      if (isCurrent(version, id))
         error.value = getApiErrorMessage(cause, '购买失败')
       return false
     }
     finally {
-      purchasingGoodsId.value = null
+      if (purchase === purchaseVersion)
+        purchasingGoodsId.value = null
     }
   }
 
@@ -250,8 +254,11 @@ export const useCommerceStore = defineStore('commerce', () => {
 
   async function purchaseMystery(accountId: string, npcId: number) {
     const id = String(accountId || '').trim()
-    if (!id || mysteryPurchasing.value)
+    if (!id || mysteryPurchasing.value || purchasingGoodsId.value !== null || mysteryLoading.value
+      || mysteryAccountId !== id || !isCurrent(requestVersion, id) || mystery.value?.npc?.id !== npcId)
       return false
+    const purchase = ++purchaseVersion
+    const version = requestVersion
     mysteryPurchasing.value = true
     clearMessages()
     try {
@@ -261,7 +268,7 @@ export const useCommerceStore = defineStore('commerce', () => {
       } as any)
       if (!response.data?.ok)
         throw new Error(getApiErrorMessage(response.data, '购买失败'))
-      if (String(localStorage.getItem('current_account_id') || '') !== id)
+      if (!isCurrent(version, id))
         return false
       mystery.value = response.data.data.shop
       const purchase = response.data.data.purchase as { reward?: CommerceItemDto, price?: CommerceItemDto } | undefined
@@ -276,12 +283,13 @@ export const useCommerceStore = defineStore('commerce', () => {
       return true
     }
     catch (cause: any) {
-      if (String(localStorage.getItem('current_account_id') || '') === id)
+      if (isCurrent(version, id))
         error.value = getApiErrorMessage(cause, '购买失败')
       return false
     }
     finally {
-      mysteryPurchasing.value = false
+      if (purchase === purchaseVersion)
+        mysteryPurchasing.value = false
     }
   }
 

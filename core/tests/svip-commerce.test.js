@@ -22,7 +22,7 @@ test('member and nonmember full replies decode actual entitlement and mall flags
 });
 
 function harness({member=true,bag=[{id:1901,count:20},{id:1901,count:10}],bagFailure=false,refreshFailure=false,vipRefreshFailure=false,vipStatusFailure=false,now=1790215551,slotType=4,mallFile='000327-recv.bin',diamond=7,transformGoods=goods=>goods}={}){
- const bought=[];
+ const bought=[],slots=[];
  const mock=(name,exports)=>{const id=require.resolve(name);require.cache[id]={id,filename:id,loaded:true,exports};};
  mock('../dist/config/gameConfig',{getItemById:()=>({name:'item'}),getItemImageById:()=>''});
  mock('../dist/utils/utils',{toNum:v=>Number(v)||0,getServerTimeSec:()=>now});
@@ -33,12 +33,13 @@ function harness({member=true,bag=[{id:1901,count:20},{id:1901,count:10}],bagFai
  mock('../dist/services/warehouse',{getBag:async()=>{if(bagFailure)throw new Error('bag unavailable');return bag;},getBagItems:v=>v});
  mock('../dist/services/pay',{getDiamondBalance:async()=>diamond});
  mock('../dist/services/mystery-shop',{});
- mock('../dist/services/mall',{getMallListBySlotType:async slot=>{
+ mock('../dist/services/mall',{getMallListBySlotType:async (slot,subSlot)=>{
+  slots.push([slot,subSlot]);
   if(refreshFailure&&bought.length)throw new Error('offline');
   assert.equal(slot,slotType);const reply=decode(mallFile,'gamepb.mallpb.GetMallListBySlotTypeResponse');reply.goods_list=transformGoods(reply.goods_list);return reply;
  },purchaseMallGoods:async (id,count)=>{bought.push({id,count});return {goods_id:id,success:true,reward_items:[]};}});
  const id=require.resolve('../dist/services/commerce');delete require.cache[id];
- return {service:require(id),bought};
+ return {service:require(id),bought,slots};
 }
 
 test('SVIP free gifts remain available when the optional membership refresh service is busy',async()=>{
@@ -187,6 +188,7 @@ test('limited mall uses its own slot, current price and finite availability with
  await assert.rejects(h.service.purchaseMallProduct(1061,1,5,{id:1002,count:24}));
  await h.service.purchaseMallProduct(1061,1,5,{id:1002,count:25});
  assert.deepEqual(h.bought,[{id:1061,count:1}]);
+ assert.deepEqual(h.slots,Array(5).fill([5,1]),"限时活动列表、每次购买复核和回读都沿用手动打开");
  const unavailable=harness({...options,transformGoods:()=>options.transformGoods().map(v=>({...v,is_available:false}))});
  assert.equal((await unavailable.service.getMallCatalog(5)).goods[0].purchasable,false);
  await assert.rejects(unavailable.service.purchaseMallProduct(1061,1,5,{id:1002,count:25}));

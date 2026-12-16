@@ -124,7 +124,16 @@ async function claimBenefit(): Promise<void> {
     const now = Date.now();
     try {
         const outcome = await dailyBenefit.claim();
-        benefit = { ...benefit, doneToday: true, lastAt: outcome.claimed && !outcome.skipped ? now : 0, nextCheckAt: 0, result: outcome.claimed ? 'ok' : 'none', lastError: '' };
+        if (outcome.skipped && !outcome.claimed) {
+            const reason = outcome.reason === 'no_gift' ? '商城暂未提供每日免费福利' : '每日福利暂不可领';
+            if (benefit.lastError !== reason)
+                log('牧场', reason, { module: 'ranch', event: 'ranch_daily_benefit', result: 'skipped' });
+            benefit = { ...benefit, doneToday: false, lastAt: now, nextCheckAt: now + RETRY_MS, result: 'unavailable', lastError: reason };
+            return;
+        }
+        // 当日可领多次也只执行一次操作，下次重新获取商城报价。
+        benefit = { ...benefit, doneToday: outcome.claimed, lastAt: outcome.skipped ? benefit.lastAt : now,
+            nextCheckAt: outcome.claimed ? 0 : now + RETRY_MS, result: 'ok', lastError: '' };
         if (!outcome.skipped) log('牧场', `每日福利已领取：${rewardText(outcome.rewards)}`, { module: 'ranch', event: 'ranch_daily_benefit', result: 'ok' });
     } catch (error: any) {
         const unknown = isUnknown(error);
@@ -155,10 +164,12 @@ function getOverview(taskEnabled: boolean, shareEnabled = true, benefitEnabled =
     tasks = today(tasks);
     benefit = today(benefit);
     const unlocked = isUnlocked();
+    const received = !!dailyBenefit.getCachedState()?.claimed || (benefit.doneToday && benefit.result === 'ok');
     return {
         unlocked,
         gifts: [
-            { key: 'mall_free_gifts', label: '每日福利', enabled: benefitEnabled, doneToday: !!dailyBenefit.getCachedState()?.claimed || benefit.doneToday && benefit.result !== 'error', lastAt: benefit.lastAt, result: ['error', 'none'].includes(benefit.result) ? benefit.result : '', lastError: benefit.lastError },
+            { key: 'mall_free_gifts', label: '每日福利', enabled: benefitEnabled, doneToday: received, lastAt: benefit.lastAt,
+                result: !received && ['error', 'unavailable'].includes(benefit.result) ? benefit.result : '', lastError: received ? '' : benefit.lastError },
             { key: 'task_claim', label: '每日任务', enabled: taskEnabled, lastAt: tasks.lastAt, result: tasks.result === 'error' ? 'error' : '', lastError: tasks.lastError },
             { key: 'daily_share', label: '分享礼包', enabled: shareEnabled, mode: 'auto_claim', doneToday: shareClaimed() || (share.doneToday && !['error', 'locked'].includes(share.result)), lastAt: share.lastAt,
                 result: share.result === 'error' ? 'error' : '', lastError: share.lastError },

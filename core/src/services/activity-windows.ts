@@ -4,35 +4,40 @@ export {};
 
 const { sendMsgAsync, networkEvents } = require('../utils/network');
 const { types } = require('../utils/proto');
-const { getServerTimeSec, logWarn, toNum } = require('../utils/utils');
+const { getServerTimeSec, logWarn, toTimeSec } = require('../utils/utils');
+const { directoryWindowsFromList } = require('./activity-gameplay-registry');
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const RETRY_LOG_INTERVAL_MS = 60 * 1000;
 
 let activityWindows: ReadonlyMap<string, ActivityWindow> = new Map();
+let directoryWindows: ReadonlyArray<ActivityWindow & { gameplayKey?: string }> = [];
 let loadedAt = 0;
-let pendingRefresh: Promise<ReadonlyMap<string, ActivityWindow>> | null = null;
+let pendingRefresh: Promise<{ windows: ReadonlyMap<string, ActivityWindow>; activities: any[] }> | null = null;
+let revision = 0;
 let lastFailureLogAt = 0;
 
 function decodeActivityWindows(reply: any): ReadonlyMap<string, ActivityWindow> {
     const rows: any[] = Array.isArray(reply?.activity_windows) ? reply.activity_windows : [];
     const windows = new Map<string, ActivityWindow>();
     for (const row of rows) {
-        const id = String(toNum(row?.id) || '').trim();
-        if (!id) continue;
+        const id = String(row?.id ?? '').trim();
+        if (!/^[1-9]\d*$/.test(id)) continue;
         windows.set(id, {
             id,
             name: String(row?.name || ''),
-            beginTime: toNum(row?.begin_time),
-            endTime: toNum(row?.end_time),
+            beginTime: toTimeSec(row?.begin_time),
+            endTime: toTimeSec(row?.end_time),
         });
     }
     return windows;
 }
 
-async function refreshActivityWindows(): Promise<ReadonlyMap<string, ActivityWindow>> {
+// 原始活动数据只在本次请求内共享。缓存只存公开时间和目录，不保留玩家状态或名单。
+async function requestActivityList() {
     if (pendingRefresh) return pendingRefresh;
-    pendingRefresh = (async () => {
+    const version = revision;
+    const request = (async () => {
         const body: Uint8Array = types.ActivityListRequest.encode(
             types.ActivityListRequest.create({ game_scene_id: 1 })
         ).finish();
@@ -42,19 +47,45 @@ async function refreshActivityWindows(): Promise<ReadonlyMap<string, ActivityWin
             body
         );
         const reply = types.ActivityListReply.decode(replyBody);
+        if (version !== revision) throw new Error('活动列表已更新');
         const nextWindows = decodeActivityWindows(reply);
-        if (nextWindows.size === 0) {
+        const directory = directoryWindowsFromList(nextWindows, reply.activities, getServerTimeSec());
+        if (directory.length === 0) {
             throw new Error('活动列表回包未包含时间配置');
         }
+        directoryWindows = directory;
         activityWindows = nextWindows;
         loadedAt = Date.now();
-        return activityWindows;
+        return { windows: activityWindows, activities: reply.activities || [] };
     })();
+    pendingRefresh = request;
     try {
-        return await pendingRefresh;
+        return await request;
     } finally {
-        pendingRefresh = null;
+        if (pendingRefresh === request) pendingRefresh = null;
     }
+}
+
+async function refreshActivityWindows(): Promise<ReadonlyMap<string, ActivityWindow>> {
+    return (await requestActivityList()).windows;
+}
+
+function isAutomationActivityOpen(key: string, instanceId?: string): boolean {
+    if (!loadedAt) return false;
+    const now = getServerTimeSec();
+    const open = (row: ActivityWindow) => (!row.beginTime || row.beginTime <= now) && (!row.endTime || row.endTime > now);
+    return directoryWindows.some(row => {
+        if (row.gameplayKey !== key || (instanceId && row.id !== instanceId)) return false;
+        const original = activityWindows.get(row.id);
+        return open(row) && (!original || open(original));
+    });
+}
+
+// 有新鲜时间表且没有开放中的玩法时跳过。其余场景只读一次 List，同时更新目录和背包时间。
+async function getAutomationActivities(key: string): Promise<any[]> {
+    if (loadedAt > 0 && Date.now() - loadedAt < CACHE_TTL_MS && !isAutomationActivityOpen(key)) return [];
+    const { activities } = await requestActivityList();
+    return isAutomationActivityOpen(key) ? activities : [];
 }
 
 async function getActivityWindows(): Promise<ReadonlyArray<ActivityWindow>> {
@@ -63,13 +94,15 @@ async function getActivityWindows(): Promise<ReadonlyArray<ActivityWindow>> {
         try {
             await refreshActivityWindows();
         } catch (error) {
-            if (activityWindows.size === 0) throw error;
+            if (directoryWindows.length === 0) throw error;
         }
     }
-    return Array.from(activityWindows.values(), window => ({ ...window }));
+    return directoryWindows.map(window => ({ ...window }));
 }
 
 function invalidateActivityWindows(): void {
+    revision++;
+    pendingRefresh = null;
     loadedAt = 0;
 }
 
@@ -89,7 +122,8 @@ async function getSellConditionContext(): Promise<SellConditionContext> {
     return {
         nowSec: getServerTimeSec(),
         activityWindows,
-        activityWindowsLoaded: loadedAt > 0,
+        // 目录里的补充活动、复刻和兜底时间不参与背包可售判断。
+        activityWindowsLoaded: loadedAt > 0 && activityWindows.size > 0,
     };
 }
 
@@ -99,6 +133,8 @@ networkEvents.on('disconnected', invalidateActivityWindows);
 module.exports = {
     refreshActivityWindows,
     getActivityWindows,
+    getAutomationActivities,
+    isAutomationActivityOpen,
     invalidateActivityWindows,
     getSellConditionContext,
 };

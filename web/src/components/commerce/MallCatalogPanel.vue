@@ -136,6 +136,8 @@ async function purchase(count: number) {
     return
   const goods = selected.value
   const succeeded = await commerceStore.purchaseMall(String(currentAccountId.value || ''), goods, count)
+  if (!succeeded && (!error.value || selected.value !== goods))
+    return
   if (succeeded) {
     toast.success(`购买成功：${goods.name} x${count}`)
     selected.value = null
@@ -163,6 +165,7 @@ onMounted(() => {
   timer = window.setInterval(() => clock.value = Date.now(), 1000)
 })
 onUnmounted(() => {
+  selected.value = null
   if (timer)
     window.clearInterval(timer)
 })

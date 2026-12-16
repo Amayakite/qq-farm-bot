@@ -3,6 +3,7 @@
 import type Long from 'long';
 import shareRewardInstances from '../activity-data/share-reward-instances.json';
 import pendingContent from '../activity-data/pending-content.json';
+import { withDirectoryDetails } from './activity-center/rules';
 
 const LongModule = require('long');
 const { sendMsgAsync, GatewayError, getUserState: getNetworkUserState } = require('../utils/network');
@@ -10,7 +11,7 @@ const { types } = require('../utils/proto');
 const { getItemById, getItemImageById, getEffectiveSellInfo, getMutantEffectsByIds } = require('../config/gameConfig');
 const { getServerTimeSec, getSystemDateKey } = require('../utils/utils');
 const { getBag, getBagItems } = require('./warehouse');
-const { getActivityWindows, getSellConditionContext } = require('./activity-windows');
+const { getActivityWindows, getAutomationActivities, isAutomationActivityOpen, getSellConditionContext } = require('./activity-windows');
 const { buildActivityGameplayBindings, resolveActivityGameplays } = require('./activity-gameplay-registry');
 const { reportActivityShare } = require('./share');
 const weatherActivityService = require('./weather-activity');
@@ -20,6 +21,7 @@ const { createQixiActivityService } = require('./activity-center/qixi');
 const { createQingMeiActivityService } = require('./activity-center/qingmei');
 const { createPetDiaryService } = require('./activity-center/pet-diary');
 const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
+const { createFriendRecallService } = require('./activity-center/friend-recall');
 const { createTravelService } = require('./activity-center/travel');
 const {
     createEmptyCharityRedFlowerState,
@@ -381,25 +383,38 @@ async function settleRequest(operation: () => Promise<any>): Promise<SettledEntr
 }
 
 function buildActivityDirectory(windows: any[], season: any, shop: any, solarTerms: any, constellation: any, qixi: any = null, weather: any = null, qingMei: any = null, charity: any = null, yishuHuanfu: any = null) {
-    const gameplayBindings = buildActivityGameplayBindings({ season, shop, solarTerms, constellation, qixi, weather, qingMei, charity, yishuHuanfu });
+    const gameplayBindings = buildActivityGameplayBindings({ windows, season, shop, solarTerms, constellation, qixi, weather, qingMei, charity, yishuHuanfu });
     const groups: any[] = [];
     for (const window of windows) {
         const id = String(window?.id || '').trim();
         if (!id) continue;
         const shareInstance = shareRewardInstances.find(entry => entry.activityId === id);
+        const instanceId = shareInstance?.activityId || window.instanceId || null;
         const placeholder = pendingContent.activities.find(entry => entry.activityIds.includes(id));
         const name = shareInstance?.title || String(window?.name || '').trim() || placeholder?.name || `活动 ${id}`;
         const startTime = Number(window?.beginTime) || 0;
         const endTime = Number(window?.endTime) || 0;
-        const group = groups.find((entry: any) => (
-            (!shareInstance || entry.id === id)
-            && (!shareRewardInstances.some(instance => entry.activityIds.includes(instance.activityId)) || entry.id === id)
-            && entry.name === name
+        const group = groups.find((entry: any) => instanceId ? entry.instanceId === instanceId : (
+            !entry.instanceId && entry.name === name
             && (entry.endTime <= 0 || startTime <= 0 || entry.endTime >= startTime)
             && (endTime <= 0 || entry.startTime <= 0 || endTime >= entry.startTime)
         ));
         if (group) {
             group.activityIds.push(id);
+            if (window.type && (!group.type || id === instanceId)) group.type = window.type;
+            if (window.rules && (!group.rules || id === instanceId || (group.rulesSource !== 'activity' && window.rulesSource === 'activity'))) {
+                group.rules = window.rules;
+                group.rulesSource = window.rulesSource;
+            }
+            if (instanceId) {
+                // 组与操作实例都有时间时，按子活动的真实窗口展示，避免把组的结束时间误当成可领取时间。
+                if (id === instanceId) {
+                    group.name = name;
+                    group.startTime = startTime || group.startTime;
+                    group.endTime = endTime || group.endTime;
+                }
+                continue;
+            }
             group.startTime = group.startTime > 0 && startTime > 0 ? Math.min(group.startTime, startTime) : Math.max(group.startTime, startTime);
             group.endTime = Math.max(group.endTime, endTime);
             if (!group.id.endsWith('00') && id.endsWith('00')) group.id = id;
@@ -408,14 +423,16 @@ function buildActivityDirectory(windows: any[], season: any, shop: any, solarTer
         groups.push({
             id,
             name,
+            instanceId,
             startTime,
             endTime,
+            ...(window.type && { type: window.type }),
+            ...(window.rules && { rules: window.rules, rulesSource: window.rulesSource }),
             activityIds: [id],
         });
     }
     return groups.map(group => ({
         ...group,
-        instanceId: shareRewardInstances.find(entry => group.activityIds.includes(entry.activityId))?.activityId || null,
         name: group.activityIds.some((id: string) => ['2026090100', '2026090101', '2026090102', '2026090103'].includes(id)) ? '萌宠成长日记' : group.name,
         ...resolveActivityGameplays(group.activityIds, gameplayBindings),
     }));
@@ -529,11 +546,17 @@ async function getRanchActivityDirectorySnapshot() {
     const response = await sendMsgAsync('gamepb.activitypb.ActivityService', 'List', body);
     const reply = types.ActivityListReply.decode(response.body);
     // all_activities 是两边共用的时间目录；牧场只展示场景 2 实际下发的活动组。
-    const windows = reply.activities.flatMap((group: any) => [group, ...group.children]).map((entry: any) => ({
-        id: String(entry.activity.activity_id), name: entry.activity.name,
-        beginTime: int64Number(entry.activity.begin_time), endTime: int64Number(entry.activity.end_time),
-    }));
-    return { serverTime: getServerTimeSec(), activities: buildActivityDirectory(windows, null, null, null, null) };
+    const windows = (reply.activities || [])
+        .flatMap((group: any) => [group, ...(group?.children || [])])
+        .filter((entry: any) => /^[1-9]\d*$/.test(String(entry?.activity?.activity_id)))
+        .map(({ activity }: any) => ({
+            id: String(activity.activity_id), name: activity.name,
+            beginTime: int64Number(activity.begin_time), endTime: int64Number(activity.end_time),
+        }));
+    return {
+        serverTime: getServerTimeSec(),
+        activities: buildActivityDirectory(withDirectoryDetails(windows, reply.activities), null, null, null, null),
+    };
 }
 
 async function getActivityDirectorySnapshot() {
@@ -580,30 +603,21 @@ const travelService = createTravelService({
     itemDto,
     businessError,
     serializeMutation,
+    // 持卡人列表有时只有 UID。按需复用好友服务的低优先级读取。
+    getFriendList: (forceSync: boolean, priority: 'low' | 'normal') => (
+        require('./friend/api').getAllFriends(forceSync, priority)
+    ),
+});
+
+const friendRecallService = createFriendRecallService({
+    types, sendMsgAsync, getServerTimeSec, itemDto, serializeMutation, businessError,
+    getAutomationActivities, isAutomationActivityOpen,
 });
 
 module.exports = {
-    getTravelActivity: travelService.getTravelActivity,
-    getTravelTrip: travelService.getTravelTrip,
-    getTravelAutomationState: travelService.getTravelAutomationState,
-    getTravelMemory: travelService.getTravelMemory,
-    getTravelInvites: travelService.getTravelInvites,
-    placeTravelItem: travelService.placeTravelItem,
-    sendTravelInvite: travelService.sendTravelInvite,
-    claimTravelInitialItem: travelService.claimTravelInitialItem,
-    claimTravelLetter: travelService.claimTravelLetter,
-    claimTravelSettle: travelService.claimTravelSettle,
-    /** 行囊食物购买（TravelService.BuyGoods） */
-    buyTravelFood: travelService.buyTravelFood,
-    /** 明信片：碎片解锁 + 好友持卡查询（CardBookService） */
-    unlockTravelCard: travelService.unlockTravelCard,
-    getTravelCardHolders: travelService.getTravelCardHolders,
-    withdrawTravelDog: travelService.withdrawTravelDog,
-    deployTravelDog: travelService.deployTravelDog,
-    getTravelMap: travelService.getTravelMap,
-    getTravelDiaries: travelService.getTravelDiaries,
-    getTravelPass: travelService.getTravelPass,
-    claimTravelPass: travelService.claimTravelPass,
+    // 仅 endpoints.ts 中登记的方法可从面板调用。自动化读取留在账号 worker。
+    ...travelService,
+    ...friendRecallService,
     getPetDiary: petDiaryService.getPetDiary,
     operatePetDiary: petDiaryService.operatePetDiary,
     getPetDiaryRecords: petDiaryService.getPetDiaryRecords,

@@ -20,7 +20,7 @@ const emit = defineEmits<{ produce: [], harvest: [], feed: [bucketType: 1 | 2, p
 const failed = ref(false)
 watch(() => props.animal?.image, () => failed.value = false)
 
-const giant = computed(() => !!props.animal?.mutation?.type)
+const giant = computed(() => Number(props.animal?.mutation?.type) > 0)
 const weight = computed(() => {
   const x10 = Number(props.animal?.mutation?.weightX10) || 0
   return x10 > 0 ? `${(x10 / 100).toFixed(2).replace(/\.?0+$/, '')}kg` : ''
@@ -79,7 +79,7 @@ const rounds = computed(() => {
         生产
       </NButton>
       <RanchFeedMenu v-else-if="animal.canFeed" v-slot="{ unavailable }" :buckets="buckets" :limited-can-used="animal.limitedCanUsed" :disabled="disabled" @feed="(type, produce) => emit('feed', type, produce)">
-        <NButton size="tiny" secondary aria-haspopup="menu" :disabled="unavailable" :title="unavailable && !disabled ? '可用罐头不足或本轮已使用' : undefined">
+        <NButton size="tiny" secondary aria-haspopup="menu" :disabled="unavailable" :title="unavailable && !disabled ? '罐头不足或这只动物已用过普通罐头' : undefined">
           <span class="i-carbon-flash mr-0.5" aria-hidden="true" />喂养
         </NButton>
       </RanchFeedMenu>

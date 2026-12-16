@@ -9,12 +9,14 @@ import RanchGate from '@/components/ranch/RanchGate.vue'
 import RunLogCard from '@/components/RunLogCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import { useAccountDialogs } from '@/composables/useAccountDialogs'
 import { getPlatformLabel, useAccountStore } from '@/stores/account'
 import { useRanchStore } from '@/stores/ranch'
 import { useStatusStore } from '@/stores/status'
 import { useUserStore } from '@/stores/user'
 
 const accountStore = useAccountStore()
+const { editAccount } = useAccountDialogs()
 const { currentAccountId, currentAccount } = storeToRefs(accountStore)
 const { status, currentAccountConnected: isOnline } = storeToRefs(useStatusStore())
 const { state, loading } = storeToRefs(useRanchStore())
@@ -115,8 +117,8 @@ function facilityMeter(f: any) {
 
 <template>
   <div class="page-stack flex flex-col gap-5">
-    <EmptyState v-if="!currentAccountId" title="还没有游戏账号" description="添加账号后，这里会显示牧场动物、设施和待处理事项。" icon="i-carbon-pet-image-o">
-      <BaseButton variant="primary" size="sm" to="/settings?tab=account">
+    <EmptyState v-if="!currentAccountId" title="还没有游戏账号" description="添加账号后，这里会显示牧场动物、设施和待处理事项。" icon="i-farm-barn">
+      <BaseButton variant="primary" size="sm" @click="editAccount()">
         添加游戏账号
       </BaseButton>
     </EmptyState>
@@ -138,7 +140,7 @@ function facilityMeter(f: any) {
                 </div>
                 <div class="ov-presence">
                   <span class="ov-presence__state" :class="isOnline ? 'is-online' : 'is-offline'">{{ isOnline ? '在线' : '离线' }}</span>
-                  <span class="ov-presence__item"><span class="i-carbon-pet-image-o" />饲养 {{ animals.length }} / {{ capacity }}</span>
+                  <span class="ov-presence__item"><span class="i-farm-barn" />饲养 {{ animals.length }} / {{ capacity }}</span>
                   <span v-if="platformLabel" class="ov-presence__item">{{ platformLabel }}</span>
                 </div>
               </div>

@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { useAccountStore } from './account'
+import { useUserStore } from './user'
 import api, { getApiErrorMessage } from '@/api'
 
 export interface CollectionReward { itemId: number, name: string, count: string, image: string }
@@ -55,8 +57,16 @@ export const useCollectionsStore = defineStore('collections', () => {
   const error = ref('')
   const pending = ref('')
   let revision = 0
+  const accounts = useAccountStore()
+  const user = useUserStore()
+  function active(id: string) {
+    return Boolean(id) && String(accounts.currentAccountId || '') === id
+  }
+  watch([() => accounts.currentAccountId, () => user.token], reset, { flush: 'sync' })
 
   async function fetch(accountId: string) {
+    if (!active(accountId) || pending.value)
+      return
     const request = ++revision
     loading.value = true
     error.value = ''
@@ -90,10 +100,13 @@ export const useCollectionsStore = defineStore('collections', () => {
   }
 
   async function operate(accountId: string, action: 'upgrade' | 'claim' | 'display', input: Record<string, unknown> = {}) {
+    if (!active(accountId))
+      return { ok: false, stale: true }
     if (pending.value)
       return { ok: false, error: '藏品操作正在处理中' }
     const request = ++revision
     pending.value = action
+    error.value = ''
     loading.value = false
     try {
       const response = await api.post(`/api/collections/${action}`, input, {

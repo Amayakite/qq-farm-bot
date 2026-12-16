@@ -1,7 +1,8 @@
 import { useStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import api from '@/api'
+import { useUserStore } from './user'
 
 export interface HostingStatus {
   phase: 'stopped' | 'suspended' | 'queued' | 'connecting' | 'online' | 'offline' | 'relogin_required'
@@ -68,7 +69,20 @@ export const useAccountStore = defineStore('account', () => {
   const currentAccountId = useStorage('current_account_id', '')
   const loading = ref(false)
   const logs = ref<AccountLog[]>([])
+  const user = useUserStore()
   let accountsRequestSequence = 0
+  let logsRequestSequence = 0
+
+  function forgetAccounts() {
+    accountsRequestSequence++
+    logsRequestSequence++
+    loading.value = false
+    accounts.value = []
+    logs.value = []
+    currentAccountId.value = ''
+  }
+
+  watch(() => user.token, forgetAccounts, { flush: 'sync' })
 
   const currentAccount = computed(() =>
     accounts.value.find(a => String(a.id) === currentAccountId.value),
@@ -82,34 +96,17 @@ export const useAccountStore = defineStore('account', () => {
       const res = await api.get('/api/accounts')
       if (sequence !== accountsRequestSequence)
         return
-      if (res.data.ok && res.data.data && res.data.data.accounts) {
-        accounts.value = res.data.data.accounts
-
-        // Auto-select first account if none selected or selected not found
-        if (accounts.value.length > 0) {
-          const found = accounts.value.find(a => String(a.id) === currentAccountId.value)
-          if (!found && accounts.value[0]) {
-            currentAccountId.value = String(accounts.value[0].id)
-          }
-        }
-        else {
-          // 如果账号列表为空，清空当前选中的账号ID
-          currentAccountId.value = ''
-        }
-      }
-      else {
-        // 如果返回数据无效，也清空账号列表和选中状态
-        accounts.value = []
-        currentAccountId.value = ''
-      }
-    }
-    catch (e) {
-      console.error('获取账号失败', e)
-      if (sequence !== accountsRequestSequence)
+      // 重连时列表请求可能暂时失败。空列表代表确实没有账号，缺少列表则保留本次登录已确认的选择。
+      const rows = res.data?.data?.accounts
+      if (!res.data?.ok || !Array.isArray(rows) || rows.some(row => !String(row?.id ?? '').trim()))
         return
-      // 请求失败时也清空状态
-      accounts.value = []
-      currentAccountId.value = ''
+      accounts.value = rows
+      if (!accounts.value.some(a => String(a.id) === currentAccountId.value))
+        currentAccountId.value = String(accounts.value[0]?.id ?? '')
+    }
+    catch (error: any) {
+      if (sequence === accountsRequestSequence && [401, 403].includes(error?.response?.status))
+        forgetAccounts()
     }
     finally {
       if (sequence === accountsRequestSequence)
@@ -143,22 +140,29 @@ export const useAccountStore = defineStore('account', () => {
   }
 
   async function deleteAccount(id: string) {
-    await api.delete(`/api/accounts/${id}`)
-    if (currentAccountId.value === id) {
-      currentAccountId.value = ''
+    const session = user.token
+    const result = await api.delete(`/api/accounts/${id}`)
+    if (session !== user.token)
+      return
+    if (result.data?.ok) {
+      accounts.value = accounts.value.filter(account => String(account.id) !== id)
+      if (currentAccountId.value === id)
+        currentAccountId.value = String(accounts.value[0]?.id ?? '')
     }
     await fetchAccounts()
   }
 
   async function fetchLogs() {
+    const sequence = ++logsRequestSequence
     try {
       const res = await api.get('/api/account-logs?limit=100')
-      if (Array.isArray(res.data)) {
+      if (sequence === logsRequestSequence && Array.isArray(res.data)) {
         logs.value = res.data
       }
     }
-    catch (e) {
-      console.error('获取账号日志失败', e)
+    catch (error: any) {
+      if (sequence === logsRequestSequence && [401, 403].includes(error?.response?.status))
+        logs.value = []
     }
   }
 

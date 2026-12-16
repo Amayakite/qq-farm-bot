@@ -317,7 +317,7 @@ export const useFarmStore = defineStore('farm', () => {
       headers: { 'x-account-id': accountId },
     })
     if (data && data.ok)
-      seeds.value = data.data || []
+      seeds.value = Array.isArray(data.data) ? data.data.filter(Boolean) : []
   }
 
   async function fertilizeLand(accountId: string, landId: number, fertilizerType: FertilizerType) {

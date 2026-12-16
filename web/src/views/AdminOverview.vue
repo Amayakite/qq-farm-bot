@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { useNow } from '@vueuse/core'
 import { computed, onMounted, ref } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseTextarea from '@/components/ui/BaseTextarea.vue'
+import { useUnsavedEditGuard } from '@/composables/useUnsavedEditGuard'
 import { useToastStore } from '@/stores/toast'
 
 interface TenantSummary {
@@ -17,6 +19,7 @@ interface TenantSummary {
 }
 
 const toast = useToastStore()
+const now = useNow({ interval: 60_000 })
 const loading = ref(false)
 const loaded = ref(false)
 const loadError = ref('')
@@ -27,35 +30,52 @@ const announcement = ref('')
 const announcementEnabled = ref(false)
 const announcementBusy = ref(false)
 const announcementLoaded = ref(false)
+const savedAnnouncement = ref('')
+useUnsavedEditGuard(computed(() => announcementBusy.value || announcement.value !== savedAnnouncement.value))
+
+const alertLimit = 3
 
 const expiring = computed(() => tenants.value
-  .filter(tenant => tenant.status === 'active' && tenant.expiresAt && tenant.expiresAt > Date.now() && tenant.expiresAt <= Date.now() + 7 * 86_400_000)
+  .filter(tenant => tenant.status === 'active' && tenant.expiresAt && tenant.expiresAt > now.value.getTime() && tenant.expiresAt <= now.value.getTime() + 7 * 86_400_000)
   .sort((a, b) => Number(a.expiresAt) - Number(b.expiresAt)))
-const expired = computed(() => tenants.value.filter(tenant => tenant.status === 'active' && tenant.expiresAt && tenant.expiresAt <= Date.now()))
+const expired = computed(() => tenants.value
+  .filter(tenant => tenant.status === 'active' && tenant.expiresAt && tenant.expiresAt <= now.value.getTime())
+  .sort((a, b) => Number(b.expiresAt) - Number(a.expiresAt)))
 const disabled = computed(() => tenants.value.filter(tenant => tenant.status === 'disabled'))
 const alerts = computed(() => {
-  const list: Array<{ key: string, text: string, tone: 'warning' | 'danger' | 'info', to: string, action: string }> = []
-  for (const tenant of expired.value.slice(0, 2)) {
-    list.push({ key: tenant.id, text: `${tenant.username} 已到期`, tone: 'danger', to: `/admin/tenants?manage=${encodeURIComponent(tenant.id)}&action=extend`, action: '延期' })
+  const list: Array<{ key: string, text: string, tone?: 'warning' | 'danger' | 'info', to: string, action: string }> = []
+  for (const tenant of expired.value.slice(0, alertLimit)) {
+    list.push({ key: `tenant-${tenant.id}`, text: `${tenant.username} 已到期`, tone: 'danger', to: `/admin/tenants?manage=${encodeURIComponent(tenant.id)}&action=extend`, action: '延期' })
   }
-  for (const tenant of expiring.value.slice(0, 2)) {
+  if (expired.value.length > alertLimit)
+    list.push({ key: 'expired', text: `另有 ${expired.value.length - alertLimit} 位用户已到期`, to: '/admin/tenants?filter=expired', action: '查看全部' })
+  for (const tenant of expiring.value.slice(0, alertLimit)) {
     const id = encodeURIComponent(tenant.id)
-    list.push({ key: tenant.id, text: `${tenant.username} 将在 ${remainingDays(tenant.expiresAt)}内到期`, tone: 'warning', to: `/admin/tenants?tab=codes&tenant=${id}&issue=renew&target=${id}`, action: '发续费码' })
+    list.push({ key: `tenant-${tenant.id}`, text: `${tenant.username} 将在 ${remainingDays(tenant.expiresAt)}内到期`, tone: 'warning', to: `/admin/tenants?tab=codes&tenant=${id}&issue=renew&target=${id}`, action: '发续费码' })
   }
-  if (expired.value.length > 2)
-    list.push({ key: 'expired', text: `共 ${expired.value.length} 个租户已到期`, tone: 'danger', to: '/admin/tenants?filter=expired', action: '全部到期租户' })
-  if (expiring.value.length > 2)
-    list.push({ key: 'expiring', text: `共 ${expiring.value.length} 个租户即将到期`, tone: 'warning', to: '/admin/tenants?filter=expiring', action: '全部即将到期' })
+  if (expiring.value.length > alertLimit)
+    list.push({ key: 'expiring', text: `另有 ${expiring.value.length - alertLimit} 位用户将在 7 天内到期`, to: '/admin/tenants?filter=expiring', action: '查看全部' })
   if (disabled.value.length)
-    list.push({ key: 'disabled', text: `${disabled.value.length} 个租户处于停用状态`, tone: 'info', to: '/admin/tenants?filter=disabled', action: '查看' })
+    list.push({ key: 'disabled', text: `${disabled.value.length} 位用户已停用`, tone: 'info', to: '/admin/tenants?filter=disabled', action: '查看' })
   return list
 })
 
 const cards = computed(() => [
-  { label: '有效用户', value: stats.value.activeTenantCount || 0, hint: `共 ${stats.value.tenantCount || 0} 位用户`, icon: 'i-carbon-user-multiple' },
-  { label: '未使用激活码', value: codeStats.value.unused || 0, hint: `共 ${codeStats.value.total || 0} 个激活码`, icon: 'i-carbon-ticket' },
-  { label: '租户运行中账号', value: stats.value.runningCount || 0, hint: `共 ${stats.value.accountCount || 0} 个账号`, icon: 'i-carbon-sprout' },
+  { label: '有效用户', value: stats.value.activeTenantCount || 0, total: stats.value.tenantCount || 0, to: '/admin/tenants' },
+  { label: '可用激活码', value: codeStats.value.unused || 0, total: codeStats.value.total || 0, to: '/admin/tenants?tab=codes' },
+  { label: '托管中账号', value: stats.value.runningCount || 0, total: stats.value.accountCount || 0, to: '/admin/tenants' },
 ])
+const recentTenants = computed(() => tenants.value
+  .slice()
+  .sort((a, b) => (b.lastLoginAt || 0) - (a.lastLoginAt || 0))
+  .slice(0, 8))
+const management = [
+  { label: '用户管理', icon: 'i-carbon-user-multiple', to: '/admin/tenants' },
+  { label: '激活码与续费码', icon: 'i-carbon-ticket', to: '/admin/tenants?tab=codes' },
+  { label: '操作记录', icon: 'i-carbon-time', to: '/admin/tenants?tab=audit' },
+  { label: '外观设置', icon: 'i-carbon-color-palette', to: '/admin/appearance' },
+  { label: '系统设置', icon: 'i-carbon-settings', to: '/settings?tab=system' },
+]
 
 function formatDate(value: number | null | undefined): string {
   if (!value)
@@ -66,7 +86,7 @@ function formatDate(value: number | null | undefined): string {
 function remainingDays(value: number | null | undefined): string {
   if (!value)
     return '永久'
-  const days = Math.ceil((value - Date.now()) / 86_400_000)
+  const days = Math.ceil((value - now.value.getTime()) / 86_400_000)
   if (days <= 0)
     return '已到期'
   return `${days} 天`
@@ -75,12 +95,14 @@ function remainingDays(value: number | null | undefined): string {
 function tenantStatus(tenant: TenantSummary): { label: string, className: string } {
   if (tenant.status === 'disabled')
     return { label: '已停用', className: 'status-disabled' }
-  if (tenant.expiresAt && tenant.expiresAt <= Date.now())
+  if (tenant.expiresAt && tenant.expiresAt <= now.value.getTime())
     return { label: '已到期', className: 'status-expired' }
   return { label: '正常', className: 'status-active' }
 }
 
 async function load() {
+  if (loading.value)
+    return
   loading.value = true
   loadError.value = ''
   try {
@@ -110,280 +132,420 @@ async function loadAnnouncement() {
     const { data } = await api.get('/api/admin/announcement')
     if (!data?.ok) throw new Error(getApiErrorMessage(data, '加载公告失败'))
     announcement.value = data.data.content || ''
+    savedAnnouncement.value = announcement.value
     announcementEnabled.value = data.data.enabled === true
     announcementLoaded.value = true
   } catch (error) { toast.error(getApiErrorMessage(error, '加载公告失败')) }
 }
 
 async function saveAnnouncement(enabled: boolean) {
-  if (announcementBusy.value) return
+  if (announcementBusy.value || !announcementLoaded.value) return
   announcementBusy.value = true
   try {
     const { data } = await api.put('/api/admin/announcement', { content: announcement.value, enabled })
     if (!data?.ok) throw new Error(getApiErrorMessage(data, '保存公告失败'))
     announcement.value = data.data.content
+    savedAnnouncement.value = announcement.value
     announcementEnabled.value = data.data.enabled
     toast.success(enabled ? '公告已发布' : '公告已隐藏')
   } catch (error) { toast.error(getApiErrorMessage(error, '保存公告失败')) }
   finally { announcementBusy.value = false }
 }
 
-onMounted(() => { void load(); void loadAnnouncement() })
+onMounted(() => {
+  void load()
+  void loadAnnouncement()
+})
 </script>
 
 <template>
-  <div class="admin-home space-y-5">
-    <section class="admin-welcome farm-card rounded-2xl p-5 sm:p-7">
-      <div class="flex flex-wrap items-end justify-between gap-5">
-        <div class="max-w-xl">
-          <p class="admin-eyebrow">管理中心</p>
-          <h1 class="mt-2 text-2xl text-gray-900 font-bold dark:text-gray-100 sm:text-3xl">管理用户和托管</h1>
-          <p class="mt-2 text-sm leading-6 text-gray-600 dark:text-gray-300">创建激活码邀请用户，查看用户状态，也可以进入农场管理游戏账号。</p>
+  <div class="admin-home">
+    <section aria-labelledby="admin-overview-title">
+      <div class="section-heading overview-heading">
+        <h2 id="admin-overview-title">运行概览</h2>
+        <div class="overview-actions">
+          <button type="button" class="section-link" :disabled="loading" :aria-busy="loading" @click="load">
+            <span class="i-carbon-renew" aria-hidden="true" />刷新
+          </button>
+          <BaseButton variant="primary" to="/admin/tenants?tab=codes&issue=new">
+            <template #icon><span class="i-carbon-add" /></template>
+            生成激活码
+          </BaseButton>
         </div>
-        <BaseButton variant="primary" to="/admin/tenants?tab=codes&issue=new">
-          <span class="i-carbon-add" /> 生成激活码
-        </BaseButton>
       </div>
+      <p v-if="loadError" role="alert" class="inset-group p-4 text-[var(--ui-danger)]">
+        概览加载失败，{{ loadError }}
+      </p>
+      <div v-if="loaded" class="overview-stats inset-group">
+        <RouterLink v-for="card in cards" :key="card.label" :to="card.to">
+          <span>{{ card.label }} <span class="i-carbon-chevron-right" aria-hidden="true" /></span>
+          <div><strong>{{ card.value }}</strong><small> / {{ card.total }}</small></div>
+        </RouterLink>
+      </div>
+      <p v-else-if="loading" role="status" class="inset-group p-4 text-gray-500">正在读取概览…</p>
     </section>
 
-    <div v-if="loadError" role="alert" class="farm-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-4 text-sm">
-      <span>概览加载失败，{{ loadError }}</span>
-      <BaseButton variant="secondary" size="sm" :loading="loading" @click="load">重试</BaseButton>
-    </div>
-
-    <section aria-labelledby="admin-actions-title">
-      <div class="mb-3 flex items-center justify-between">
-        <h2 id="admin-actions-title" class="text-base font-bold">常用操作</h2>
-        <BaseButton variant="text" size="sm" :loading="loading" @click="load">刷新数据</BaseButton>
-      </div>
-      <div class="grid gap-3 md:grid-cols-3">
-        <RouterLink class="action-card farm-card rounded-xl p-4" to="/admin/tenants?tab=codes">
-          <span class="action-card__icon"><span class="i-carbon-ticket" /></span>
-          <span class="min-w-0 flex-1"><strong>管理激活码</strong><small>生成、复制、停用和查看使用情况</small></span>
-          <span class="i-carbon-arrow-right action-card__arrow" />
-        </RouterLink>
-        <RouterLink class="action-card farm-card rounded-xl p-4" to="/admin/tenants">
-          <span class="action-card__icon"><span class="i-carbon-user-multiple" /></span>
-          <span class="min-w-0 flex-1"><strong>管理用户</strong><small>查看账号、有效期和配额</small></span>
-          <span class="i-carbon-arrow-right action-card__arrow" />
-        </RouterLink>
-        <RouterLink class="action-card farm-card rounded-xl p-4" to="/">
-          <span class="action-card__icon"><span class="i-carbon-sprout" /></span>
-          <span class="min-w-0 flex-1"><strong>进入农场</strong><small>管理游戏账号和查看托管状态</small></span>
-          <span class="i-carbon-arrow-right action-card__arrow" />
-        </RouterLink>
-      </div>
-    </section>
-
-    <details class="farm-card rounded-xl p-4">
-      <summary class="cursor-pointer text-sm font-semibold">用户公告 <span class="ml-2 text-xs text-gray-500">{{ announcementEnabled ? '已发布' : '未发布' }}</span></summary>
-      <p class="mt-3 text-xs text-gray-500">发布后会显示在用户首页，可用于通知维护或登录变化。</p>
-      <BaseTextarea v-model="announcement" class="mt-3" label="公告内容" :rows="3" :maxlength="2000" placeholder="输入想告诉用户的内容" />
-      <div class="mt-3 flex flex-wrap gap-2">
-        <BaseButton variant="primary" size="sm" :loading="announcementBusy" :disabled="!announcementLoaded || !announcement.trim()" @click="saveAnnouncement(true)">发布公告</BaseButton>
-        <BaseButton variant="secondary" size="sm" :disabled="!announcementLoaded || !announcementEnabled || announcementBusy" @click="saveAnnouncement(false)">隐藏公告</BaseButton>
-      </div>
-    </details>
-
-    <section v-if="loaded" aria-labelledby="admin-overview-title">
-      <h2 id="admin-overview-title" class="mb-3 text-base font-bold">运行概览</h2>
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div v-for="card in cards" :key="card.label" class="farm-card rounded-xl p-4">
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <div class="text-xs text-gray-500 dark:text-gray-400">{{ card.label }}</div>
-              <div class="mt-1 text-2xl text-gray-900 font-bold dark:text-gray-100">{{ card.value }}</div>
-              <div class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ card.hint }}</div>
+    <div class="admin-columns">
+      <div class="admin-primary">
+        <section v-if="loaded" aria-labelledby="attention-title">
+          <div class="section-heading">
+            <h2 id="attention-title">到期与停用</h2>
+            <RouterLink v-if="expiring.length && expiring.length <= alertLimit" class="section-link" to="/admin/tenants?filter=expiring">
+              7 天内到期名单
+            </RouterLink>
+          </div>
+          <div class="inset-group">
+            <div v-for="alert in alerts" :key="alert.key" class="inset-row">
+              <span v-if="alert.tone" class="alert-dot" :class="alert.tone" />
+              <span class="alert-label" :class="{ muted: !alert.tone }">{{ alert.text }}</span>
+              <RouterLink class="section-link" :to="alert.to">{{ alert.action }}</RouterLink>
             </div>
-            <span class="stat-card__icon" :class="card.icon" />
+            <div v-if="!alerts.length" class="inset-row status-active">
+              <span class="i-carbon-checkmark-filled" />
+              <span class="muted">暂无到期或停用提醒</span>
+            </div>
           </div>
-        </div>
+        </section>
+
+        <section v-if="loaded" aria-labelledby="recent-title">
+          <div class="section-heading">
+            <h2 id="recent-title">最近用户</h2>
+            <RouterLink class="section-link" to="/admin/tenants">全部用户</RouterLink>
+          </div>
+          <div class="inset-group">
+            <div v-if="!tenants.length" class="inset-row muted">生成激活码，邀请第一位用户注册。</div>
+            <template v-else>
+              <div class="tenant-row tenant-head" aria-hidden="true">
+                <span>用户名</span>
+                <span>状态</span>
+                <span>有效期至</span>
+                <span>账号配额</span>
+                <span>最近登录</span>
+              </div>
+              <RouterLink
+                v-for="tenant in recentTenants" :key="tenant.id" class="tenant-row"
+                :to="{ path: '/admin/tenants', query: { manage: tenant.id } }"
+              >
+                <span class="tenant-name" :title="tenant.username">{{ tenant.username }}</span>
+                <span class="tenant-status" :class="tenantStatus(tenant).className">{{ tenantStatus(tenant).label }}</span>
+                <span class="expires"><span class="mobile-label">有效期至 </span>{{ formatDate(tenant.expiresAt) }}</span>
+                <span class="quota"><span class="mobile-label">账号 </span>{{ tenant.accountCount }} / {{ tenant.maxAccounts }}</span>
+                <span class="last-login"><span class="mobile-label">最近登录 </span>{{ tenant.lastLoginAt ? formatDate(tenant.lastLoginAt) : '从未登录' }}</span>
+                <span class="i-carbon-chevron-right" aria-hidden="true" />
+              </RouterLink>
+            </template>
+          </div>
+        </section>
       </div>
-    </section>
 
-    <div v-if="loaded" class="grid grid-cols-1 items-start gap-4 xl:grid-cols-[0.8fr_1.2fr]">
-      <section class="farm-card rounded-xl p-4">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="text-base font-bold">需要关注</h2>
-          <span class="text-xs text-gray-500">{{ alerts.length }} 项</span>
-        </div>
-        <div v-if="alerts.length" class="mt-3 space-y-2">
-          <div v-for="alert in alerts" :key="alert.key" class="alert-row" :class="`alert-row--${alert.tone}`">
-            <span class="alert-row__dot" />
-            <span class="min-w-0 flex-1 text-sm">{{ alert.text }}</span>
-            <BaseButton variant="text" size="sm" :to="alert.to">{{ alert.action }}</BaseButton>
+      <div class="admin-secondary">
+        <nav aria-labelledby="admin-actions-title">
+          <div class="section-heading"><h2 id="admin-actions-title">常用操作</h2></div>
+          <div class="inset-group">
+            <RouterLink v-for="entry in management" :key="entry.to" class="inset-row action-row" :to="entry.to">
+              <span :class="entry.icon" aria-hidden="true" />
+              <span>{{ entry.label }}</span>
+              <span class="i-carbon-chevron-right" aria-hidden="true" />
+            </RouterLink>
+            <details class="inset-row announcement">
+              <summary class="action-row">
+                <span class="i-carbon-notification" aria-hidden="true" />
+                用户公告
+                <span class="muted">
+                  {{ announcementLoaded ? (announcementEnabled ? '已发布' : '未发布') : '未读取' }}
+                </span>
+                <span class="i-carbon-chevron-right" aria-hidden="true" />
+              </summary>
+              <BaseTextarea
+                v-model="announcement" label="发布后显示在用户首页" :rows="4" :maxlength="2000"
+                :disabled="!announcementLoaded || announcementBusy" placeholder="输入公告内容"
+              />
+              <div class="announcement-actions">
+                <BaseButton v-if="!announcementLoaded" variant="secondary" size="sm" @click="loadAnnouncement">重新读取</BaseButton>
+                <template v-else>
+                  <BaseButton variant="secondary" size="sm" :disabled="!announcementEnabled || announcementBusy" @click="saveAnnouncement(false)">隐藏公告</BaseButton>
+                  <BaseButton variant="primary" size="sm" :loading="announcementBusy" :disabled="!announcement.trim()" @click="saveAnnouncement(true)">发布公告</BaseButton>
+                </template>
+              </div>
+            </details>
           </div>
-        </div>
-        <p v-else class="mt-4 text-sm text-gray-500">目前没有到期或停用提醒</p>
-      </section>
+        </nav>
 
-      <section class="overflow-hidden farm-card rounded-xl">
-        <div class="flex items-center justify-between gap-2 border-b border-gray-200/60 px-4 py-3 dark:border-gray-700/60">
-          <h2 class="text-base font-bold">最近用户</h2>
-          <BaseButton variant="text" size="sm" to="/admin/tenants">查看全部</BaseButton>
-        </div>
-        <div class="overflow-x-auto">
-          <table class="admin-table">
-            <thead><tr><th>用户名</th><th>状态</th><th>有效期</th><th>账号</th><th>最近登录</th></tr></thead>
-            <tbody>
-              <tr v-for="tenant in tenants.slice(0, 8)" :key="tenant.id">
-                <td class="font-medium">
-                  <RouterLink class="text-[var(--ui-primary)]" :to="{ path: '/admin/tenants', query: { manage: tenant.id } }">{{ tenant.username }}</RouterLink>
-                </td>
-                <td><span class="status-pill" :class="tenantStatus(tenant).className">{{ tenantStatus(tenant).label }}</span></td>
-                <td class="whitespace-nowrap text-xs">{{ formatDate(tenant.expiresAt) }}</td>
-                <td class="whitespace-nowrap text-xs">{{ tenant.accountCount }} / {{ tenant.maxAccounts }}</td>
-                <td class="whitespace-nowrap text-xs">{{ tenant.lastLoginAt ? formatDate(tenant.lastLoginAt) : '从未登录' }}</td>
-              </tr>
-              <tr v-if="!tenants.length"><td colspan="5" class="py-8 text-center text-sm text-gray-500">暂无用户，生成激活码后即可邀请用户。</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+        <nav aria-label="我的游戏">
+          <div class="section-heading"><h2>我的游戏</h2></div>
+          <div class="inset-group">
+            <RouterLink class="inset-row action-row" to="/">
+              <span class="i-carbon-sprout" />进入农场<span class="i-carbon-chevron-right" />
+            </RouterLink>
+            <RouterLink class="inset-row action-row" to="/ranch">
+              <span class="i-farm-barn" />进入牧场<span class="i-carbon-chevron-right" />
+            </RouterLink>
+          </div>
+        </nav>
+      </div>
     </div>
-
-    <nav class="flex flex-wrap gap-x-5 gap-y-2 px-1 text-sm" aria-label="其他管理入口">
-      <RouterLink class="admin-secondary-link" to="/ranch">进入牧场</RouterLink>
-      <RouterLink class="admin-secondary-link" to="/admin/tenants?tab=audit">操作记录</RouterLink>
-      <RouterLink class="admin-secondary-link" to="/admin/appearance">外观设置</RouterLink>
-      <RouterLink class="admin-secondary-link" to="/settings?tab=system">系统设置</RouterLink>
-    </nav>
   </div>
 </template>
 
 <style scoped>
-.admin-home {
-  max-width: 1480px;
-  margin-inline: auto;
+.admin-home,
+.admin-primary,
+.admin-secondary {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  min-width: 0;
 }
 
-.admin-welcome {
-  background: linear-gradient(120deg, color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface)), var(--ui-surface) 72%);
+.overview-heading {
+  flex-wrap: wrap;
+  margin-bottom: 14px;
 }
 
-.admin-eyebrow {
+.overview-actions,
+.announcement-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.overview-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 20px 0;
+}
+
+.overview-stats a {
+  padding-inline: clamp(16px, 2vw, 28px);
+  color: var(--ui-ink);
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-stats a + a {
+  border-left: 1px solid var(--ui-border);
+}
+
+.overview-stats a > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ui-muted);
+  font-size: 14px;
+}
+
+.overview-stats strong {
+  font-size: clamp(26px, 2.4vw, 32px);
+  line-height: 1.35;
+  font-weight: var(--fw-650);
+  letter-spacing: -0.03em;
+}
+
+.overview-stats small {
+  color: var(--ui-muted);
+  font-size: 15px;
+}
+
+.overview-stats a:hover > span,
+.action-row:hover,
+.tenant-row:hover .tenant-name {
   color: var(--ui-primary);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
 }
 
-.action-card {
+.admin-columns {
+  display: grid;
+  gap: clamp(16px, 2vw, 28px);
+  grid-template-columns: minmax(0, 1.9fr) minmax(295px, 1fr);
+}
+
+.inset-row {
+  padding-block: 5px;
+}
+
+.alert-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  background: var(--ui-subtle);
+  border-radius: 50%;
+}
+
+.alert-dot.warning { background: var(--ui-warning); }
+.alert-dot.danger { background: var(--ui-danger); }
+
+.alert-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.status-active { color: var(--ui-success); }
+.status-disabled { color: var(--ui-danger); }
+.status-expired { color: var(--ui-danger); }
+.muted { color: var(--ui-muted); }
+
+.tenant-row {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: minmax(76px, 1fr) 48px 94px 64px 94px 16px;
+  padding: 16px var(--group-inset) 16px 0;
+  margin-left: var(--group-inset);
+  color: var(--ui-ink);
+  text-decoration: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tenant-row + .tenant-row {
+  border-top: 1px solid var(--ui-border);
+}
+
+.tenant-name {
+  font-weight: var(--fw-600);
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mobile-label {
+  display: none;
+}
+
+.tenant-head {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.action-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  color: inherit;
+  color: var(--ui-ink);
   text-decoration: none;
-  transition: transform 160ms ease, box-shadow 160ms ease;
+  font-size: 15px;
+  cursor: pointer;
 }
 
-.action-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(40, 55, 45, 0.1);
-}
-
-.action-card:focus-visible, .admin-secondary-link:focus-visible {
-  outline: 2px solid var(--ui-primary);
-  outline-offset: 3px;
-}
-
-.action-card__icon {
-  display: grid;
-  width: 42px;
-  height: 42px;
+.action-row > span:first-child {
   flex: none;
-  place-items: center;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--ui-primary) 12%, transparent);
+  font-size: 18px;
   color: var(--ui-primary);
-  font-size: 21px;
 }
 
-.action-card strong, .action-card small { display: block; }
-.action-card strong { font-size: 14px; }
-.action-card small { margin-top: 4px; color: var(--ui-muted); font-size: 12px; line-height: 1.5; }
-.action-card__arrow { color: var(--ui-muted); font-size: 18px; }
-.admin-secondary-link { color: var(--ui-muted); text-decoration: none; }
-.admin-secondary-link:hover { color: var(--ui-primary); }
-
-.stat-card__icon {
-  color: var(--ui-primary);
-  font-size: 26px;
-  opacity: 0.8;
-}
-
-.alert-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 9px 10px;
-  border-radius: 9px;
-  background: var(--ui-surface-soft);
-}
-
-.alert-row__dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--ui-primary);
-}
-
-.alert-row--danger .alert-row__dot {
-  background: var(--ui-danger);
-}
-
-.alert-row--warning .alert-row__dot {
-  background: var(--ui-warning);
-}
-
-.admin-table {
-  width: 100%;
-  border-collapse: collapse;
+.action-row .i-carbon-chevron-right,
+.tenant-row .i-carbon-chevron-right {
+  color: var(--ui-subtle);
+  margin-left: auto;
   font-size: 13px;
 }
 
-.admin-table th {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--ui-border);
-  color: var(--ui-muted);
-  font-size: 11px;
-  font-weight: 600;
-  text-align: left;
-  white-space: nowrap;
+.announcement {
+  display: block;
+  padding-block: 0;
 }
 
-.admin-table td {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--ui-border);
-  color: var(--ui-ink);
+.announcement summary {
+  line-height: 52px;
+  list-style: none;
 }
 
-.admin-table tbody tr:last-child td {
-  border-bottom: 0;
+.announcement summary::-webkit-details-marker {
+  display: none;
 }
 
-.status-pill {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
+.announcement summary .muted {
+  font-size: 12px;
 }
 
-.status-active {
-  color: #1d7a4b;
-  background: rgba(45, 164, 102, 0.12);
+.announcement[open] .i-carbon-chevron-right {
+  transform: rotate(90deg);
 }
 
-.status-disabled {
-  color: #a5464c;
-  background: rgba(201, 95, 102, 0.12);
+.announcement-actions {
+  padding: 16px 0;
+  justify-content: flex-end;
 }
 
-.status-expired {
-  color: #9a6a1b;
-  background: rgba(210, 154, 46, 0.14);
+@media (max-width: 850px), (min-width: 1024px) and (max-width: 1100px) {
+  .admin-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-primary:empty {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .admin-home,
+  .admin-primary,
+  .admin-secondary {
+    gap: 12px;
+  }
+
+  .overview-heading {
+    margin-bottom: 8px;
+  }
+
+  .overview-actions {
+    gap: 10px;
+  }
+
+  .overview-stats {
+    padding: 16px 0;
+  }
+
+  .overview-stats a {
+    padding: 0 6px;
+    text-align: center;
+  }
+
+  .overview-stats a > span {
+    justify-content: center;
+    font-size: 12px;
+  }
+
+  .overview-stats div {
+    line-height: 1.4;
+  }
+
+  .overview-stats strong {
+    font-size: 23px;
+  }
+
+  .overview-stats small {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .tenant-row {
+    grid-template-columns: minmax(0, 1fr) auto 16px;
+    grid-template-areas: 'name status arrow' 'expiry quota arrow' 'login login arrow';
+    gap: 3px 8px;
+    padding-block: 14px;
+    color: var(--ui-muted);
+    font-size: 12px;
+  }
+
+  .tenant-head,
+  .overview-stats .i-carbon-chevron-right {
+    display: none;
+  }
+
+  .tenant-name {
+    grid-area: name;
+    color: var(--ui-ink);
+    font-size: 15px;
+  }
+
+  .tenant-status { grid-area: status; justify-self: end; }
+  .expires { grid-area: expiry; }
+  .quota { grid-area: quota; }
+  .last-login { grid-area: login; }
+  .tenant-row .i-carbon-chevron-right { grid-area: arrow; }
+  .mobile-label { display: inline; }
 }
 </style>

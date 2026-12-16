@@ -89,6 +89,7 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         close_friend_auto_gids: [],
         close_friend_auto_place_item: false,
         close_friend_auto_claim_reward: false,
+        friend_recall_auto_claim: false,
         travel_auto_enabled: false,
         travel_auto_claim_letter: false,
         travel_auto_claim_settle: false,
@@ -99,6 +100,14 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_buy_allow_coupon: false,
         travel_auto_buy_allow_diamond: false,
         travel_auto_guard_swap: false,
+        travel_auto_claim_initial: false,
+        travel_auto_claim_card: false,
+        travel_auto_claim_book_progress: false,
+        travel_auto_activate_collection: false,
+        travel_auto_invite: false,
+        travel_auto_invite_uids: [],
+        travel_auto_accept_invite: false,
+        travel_auto_accept_uids: [],
 
         land_upgrade: true,
         friend: true,
@@ -347,8 +356,8 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             automation[key] = normalizeFertilizerLandTypes(srcAutomation[key], DEFAULT_FERTILIZER_LAND_TYPES);
             continue;
         }
-        if (key === 'close_friend_auto_gids') {
-            automation[key] = [...(srcAutomation[key] ?? automation[key])];
+        if (key === 'close_friend_auto_gids' || key === 'travel_auto_invite_uids' || key === 'travel_auto_accept_uids') {
+            automation[key] = Array.isArray(srcAutomation[key]) ? [...srcAutomation[key]] : [];
             continue;
         }
         if (key === 'ranch_coop_cub_priority' || key === 'ranch_shed_cub_priority') {
@@ -433,11 +442,11 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
             } else if (k === 'close_friend_auto_interval_minutes') {
                 cfg.automation[k] = Math.max(5, Math.min(1440, Number.parseInt(String(v), 10) || 30));
-            } else if (k === 'close_friend_auto_gids') {
+            } else if (k === 'close_friend_auto_gids' || k === 'travel_auto_invite_uids' || k === 'travel_auto_accept_uids') {
                 cfg.automation[k] = Array.isArray(v)
-                    ? [...new Set(v.map(gid => String(gid).trim()).filter(gid => /^[1-9]\d{0,18}$/.test(gid) && BigInt(gid) <= 9223372036854775807n))].slice(0, 50)
+                    ? [...new Set(v.filter(gid => typeof gid === 'string' || Number.isSafeInteger(gid)).map(gid => String(gid).trim()).filter(gid => /^[1-9]\d{0,18}$/.test(gid) && BigInt(gid) <= 9223372036854775807n))].slice(0, 50)
                     : [];
-            } else if (/^(travel_auto_|solar_calendar_|close_friend_auto_)/.test(k)) {
+            } else if (/^(travel_auto_|solar_calendar_|close_friend_auto_|friend_recall_auto_)/.test(k)) {
                 (cfg.automation as any)[k] = v === true;
             } else if (k === 'yishu_scan_friend_limit') {
                 (cfg.automation as any)[k] = Math.max(1, Math.min(200, Number.parseInt(String(v), 10) || 60));

@@ -1,18 +1,31 @@
 <script setup lang="ts">
-import { useResizeObserver } from '@vueuse/core'
+import { useMediaQuery, useResizeObserver } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { computed, nextTick, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import AccountSwitcher from '@/components/AccountSwitcher.vue'
 import MobileBottomNav from '@/components/MobileBottomNav.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Sidebar from '@/components/Sidebar.vue'
-import { SPACE_TRANSITION_STYLE, spaceTransition } from '@/components/space-transition'
-import SpaceTransition from '@/components/SpaceTransition.vue'
+import { provideAccountDialogs } from '@/composables/useAccountDialogs'
+import { useAccountStore } from '@/stores/account'
 import { useAppStore } from '@/stores/app'
+import { useUserStore } from '@/stores/user'
 
 const appStore = useAppStore()
+const accountStore = useAccountStore()
+const userStore = useUserStore()
 const route = useRoute()
+const isDesktop = useMediaQuery('(min-width: 1024px)')
+provideAccountDialogs(() => accountStore.currentAccountId, () => userStore.userInfo?.id)
 const { sidebarOpen, activityDetailOpen } = storeToRefs(appStore)
+const drawerOpen = computed(() => sidebarOpen.value && !isDesktop.value)
+watch(isDesktop, () => appStore.closeSidebar())
+watch(drawerOpen, async (open) => {
+  await nextTick()
+  const target = open ? '#app-sidebar .navigation-close' : '.navigation-toggle'
+  document.querySelector<HTMLElement>(target)?.focus({ preventScroll: true })
+})
 // 页头固定在滚动区之外；活动详情自带标题栏，打开时隐藏通用页头。
 const activityDetail = computed(() => ['activity-center', 'ranch-activity-center'].includes(String(route.name)) && activityDetailOpen.value)
 const showPageHeader = computed(() => !route.meta.fullBleed && !activityDetail.value)
@@ -43,21 +56,16 @@ useResizeObserver(scrollEl, measureScrollbar)
 </script>
 
 <template>
-  <div
-    class="liquid-layout w-screen flex overflow-hidden"
-    :data-space-phase="spaceTransition?.phase"
-    :style="SPACE_TRANSITION_STYLE"
-    :inert="!!spaceTransition"
-  >
+  <div class="liquid-layout w-screen flex overflow-hidden">
     <div
-      v-if="sidebarOpen"
+      v-if="drawerOpen"
       class="navigation-overlay fixed inset-0 z-40 lg:hidden"
       @click="appStore.closeSidebar"
     />
 
     <Sidebar />
 
-    <main class="app-main relative h-full min-h-0 min-w-0 flex flex-1 flex-col overflow-hidden">
+    <main :inert="drawerOpen" class="app-main relative min-h-0 min-w-0 flex flex-1 flex-col overflow-hidden">
       <div class="app-content min-h-0 flex flex-1 flex-col overflow-hidden" :class="{ 'is-scrolled': scrolled }">
         <div v-if="showPageHeader" class="page-header-bar">
           <div class="page-header-content">
@@ -75,7 +83,7 @@ useResizeObserver(scrollEl, measureScrollbar)
           @scroll.passive="onPageScroll"
         >
           <RouterView v-slot="{ Component, route: currentRoute }">
-            <div :key="currentRoute.path" class="page-view min-h-0 min-w-0 w-full flex flex-1 flex-col">
+            <div :key="`${userStore.userInfo?.id ?? ''}:${currentRoute.path}`" class="page-view min-h-0 min-w-0 w-full flex flex-1 flex-col">
               <component :is="Component" />
             </div>
           </RouterView>
@@ -83,13 +91,14 @@ useResizeObserver(scrollEl, measureScrollbar)
       </div>
     </main>
 
-    <MobileBottomNav v-if="!route.meta.fullBleed" />
-    <SpaceTransition />
+    <MobileBottomNav v-if="!route.meta.fullBleed" :inert="drawerOpen" />
+    <AccountSwitcher />
   </div>
 </template>
 
 <style scoped>
 .liquid-layout {
+  height: 100vh;
   height: 100dvh;
 }
 
@@ -108,14 +117,12 @@ useResizeObserver(scrollEl, measureScrollbar)
 }
 
 .navigation-overlay {
-  background: rgba(30, 39, 32, 0.32);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
+  background: rgba(0, 0, 0, 0.32);
 }
 
-/* 页头和内容共用左右留白，顶栏透出页面原有的渐变背景。 */
+/* 页头、标签页与内容区使用同一组边距。 */
 .app-content {
-  --page-pad: clamp(16px, 2.4vw, 34px);
+  --page-pad: clamp(20px, 2.4vw, 36px);
   --sticky-top: 0px;
 }
 
@@ -124,13 +131,17 @@ useResizeObserver(scrollEl, measureScrollbar)
   z-index: 20;
   flex-shrink: 0;
   margin-right: var(--scrollbar-w, 0px);
-  padding: 16px var(--page-pad) 12px;
-  background: transparent;
+  padding: max(14px, env(safe-area-inset-top)) var(--page-pad) 10px;
+  background: var(--ui-bg);
+}
+
+.is-scrolled .page-header-bar:not(:has(.page-tabs)) {
+  box-shadow: 0 1px 0 var(--ui-border);
 }
 
 .page-header-content {
   width: 100%;
-  max-width: 1580px;
+  max-width: 1440px;
   margin-inline: auto;
 }
 
@@ -146,14 +157,14 @@ useResizeObserver(scrollEl, measureScrollbar)
   position: relative;
   z-index: 0;
   min-height: 0;
-  padding: 0 var(--page-pad) 28px;
+  padding: 0 var(--page-pad) max(28px, env(safe-area-inset-bottom));
   isolation: isolate;
 }
 
 .page-scroll > :deep(*) {
   flex: 0 0 auto;
   width: 100%;
-  max-width: 1580px;
+  max-width: 1440px;
   margin-block-start: 16px;
   margin-inline: auto;
 }
@@ -171,28 +182,32 @@ useResizeObserver(scrollEl, measureScrollbar)
 }
 
 @media (max-width: 1023px) {
+  /* 底栏参与布局，让每个页面的最后一行都能自然滚出。 */
+  .liquid-layout {
+    flex-direction: column;
+  }
+
   .app-content {
-    --page-pad: 12px;
+    --page-pad: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
   }
 
   .page-header-bar {
-    padding-top: 12px;
+    padding-top: max(6px, env(safe-area-inset-top));
+    padding-bottom: 4px;
   }
 
   .page-scroll {
-    /* 底部导航是悬浮的，留出它的高度，最后一张卡片和按钮不会被挡住。 */
-    padding: 0 var(--page-pad) calc(104px + env(safe-area-inset-bottom));
-    scroll-padding-bottom: calc(104px + env(safe-area-inset-bottom));
+    padding-bottom: 20px;
   }
 
   .page-scroll:not(.page-scroll--fill) > :deep(*) {
-    margin-block-start: 14px;
+    margin-block-start: 12px;
   }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 375px) {
   .app-content {
-    --page-pad: 8px;
+    --page-pad: 12px;
   }
 }
 </style>

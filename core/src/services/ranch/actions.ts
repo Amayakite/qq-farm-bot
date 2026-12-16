@@ -173,7 +173,7 @@ async function planAction(action: string, input: any, raw: any, produceTargets?:
         const strategy = feedStage ?? (bucketType === 2 && input.normalStage === 'longest' ? 'longest' : 'any');
         const nowSeconds = getServerTimeSec();
         const animals = unused.filter(animal => matchesFeedStage(animal, strategy, nowSeconds * 1000));
-        if (!animals.length) plan.message = feedable.length ? '普通罐头本轮已使用' : '当前没有可喂养的动物';
+        if (!animals.length) plan.message = feedable.length ? '每只动物只能使用一次普通罐头，请改用有机罐头' : '当前没有可喂养的动物';
         if (unused.length && !animals.length) {
             plan.message = strategy === 'longest' ? '当前没有处于最长生长阶段的可喂养动物' : '当前没有符合罐头使用时机的动物';
         }

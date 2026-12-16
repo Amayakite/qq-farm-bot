@@ -1,23 +1,19 @@
 <script setup lang="ts">
 import type { ActivityDirectoryItemDto } from '@/stores/activity-center'
-import { NButton } from 'naive-ui/es/button'
 import { storeToRefs } from 'pinia'
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import api from '@/api'
-import { activityHasGameplay } from '@/components/activity/gameplays'
+import { activityGroup, groupActivities } from '@/components/activity/gameplays/directory'
 import { useAccountStore } from '@/stores/account'
 import { normalizeActivityDirectory, useActivityCenterStore } from '@/stores/activity-center'
-import PetMascot from './PetMascot.vue'
+import ActivityDirectoryRow from './ActivityDirectoryRow.vue'
 import { useActivityClock } from './useActivityClock'
 
-const props = withDefaults(defineProps<{ space?: 'farm' | 'ranch' }>(), { space: 'farm' })
+const props = withDefaults(defineProps<{ space?: 'farm' | 'ranch', opening?: string }>(), { space: 'farm', opening: '' })
 const emit = defineEmits<{
-  back: []
   open: [activity: ActivityDirectoryItemDto]
 }>()
 
-const router = useRouter()
 const accountStore = useAccountStore()
 const activityStore = useActivityCenterStore()
 const { currentAccountId } = storeToRefs(accountStore)
@@ -35,17 +31,14 @@ const error = computed(() => props.space === 'ranch' ? ranchError.value : farmEr
 const loadedAccountId = computed(() => props.space === 'ranch' ? ranchLoadedAccountId.value : farmLoadedAccountId.value)
 const serverNow = computed(() => props.space === 'ranch' ? farmNow.value - farmClockOffset.value + ranchClockOffset.value : farmNow.value)
 
-type ActivityStatus = 'active' | 'upcoming' | 'ended'
-
-const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-})
+const search = ref('')
+const pastOpen = ref(false)
 
 const accountDataLoaded = computed(() => !!currentAccountId.value && loadedAccountId.value === String(currentAccountId.value))
 const stellarDetailsAvailable = computed(() => !!(season.value || shop.value || constellation.value || solarTerms.value))
 const displayActivities = computed<ActivityDirectoryItemDto[]>(() => {
+  if (!accountDataLoaded.value)
+    return []
   const entries: ActivityDirectoryItemDto[] = activities.value.length > 0
     ? [...activities.value]
     : props.space === 'farm' && stellarDetailsAvailable.value
@@ -114,48 +107,22 @@ const displayActivities = computed<ActivityDirectoryItemDto[]>(() => {
     })
   }
 
-  // 以薯换福（2026-11-25 ~ 2026-12-09，UTC+8）：服务端活动窗口不一定下发
-  // 2026111707 活动组，按登记的活动期补一张卡片，保证活动期内入口可见。
-  const yishuStartMs = Date.parse('2026-11-25T00:00:00+08:00')
-  const yishuEndMs = Date.parse('2026-12-09T23:59:59+08:00')
-  if (Date.now() <= yishuEndMs) {
-    appendDetailEntry({
-      id: '2026111707',
-      activityIds: ['2026111707', '2026111708', '2026111709'],
-      name: '以薯换福',
-      startTime: yishuStartMs,
-      endTime: yishuEndMs,
-      gameplayKey: 'yishuhuanfu',
-      gameplayTargets: ['yishuhuanfu'],
-      detailTarget: 'yishuhuanfu',
-    })
-  }
-
-  if (props.space === 'farm' && accountDataLoaded.value && !entries.some(isTravelPass) && serverNow.value >= 1796954400 && serverNow.value < 1799510399) {
-    entries.push({
-      id: '2026122501', activityIds: ['2026122501'], name: '川蜀纪行',
-      startTime: 1796954400, endTime: 1799510399,
-      gameplayKey: null, gameplayTargets: [], detailTarget: null,
-    })
-  }
-
-  const statusRank: Record<ActivityStatus, number> = { active: 0, upcoming: 1, ended: 2 }
-  return entries.sort((left, right) => {
-    const leftStatus = activityStatus(left)
-    const rightStatus = activityStatus(right)
-    if (leftStatus !== rightStatus)
-      return statusRank[leftStatus] - statusRank[rightStatus]
-    if (leftStatus === 'ended')
-      return (right.endTime || 0) - (left.endTime || 0)
-    return (left.startTime || 0) - (right.startTime || 0)
-  })
+  return entries
 })
-const hasActivities = computed(() => displayActivities.value.length > 0)
+
+const directory = computed(() => groupActivities(displayActivities.value, serverNow.value, search.value))
+watch(search, (value) => {
+  pastOpen.value = !!value.trim()
+})
+function openActivity(entry: ActivityDirectoryItemDto) {
+  if (!props.opening && accountDataLoaded.value && activityGroup(entry, serverNow.value) === 'available')
+    emit('open', entry)
+}
 
 function accountId() {
   return String(currentAccountId.value || '')
 }
-async function load(force = false) {
+async function refresh() {
   if (props.space === 'ranch') {
     const id = accountId()
     const version = ++directorySequence
@@ -173,8 +140,9 @@ async function load(force = false) {
         return false
       if (!response.data?.ok)
         throw new Error(response.data?.error || '读取牧场活动失败')
-      ranchDirectory.value = normalizeActivityDirectory(response.data.data.activities)
-      ranchClockOffset.value = response.data.data.serverTime * 1000 - Date.now()
+      ranchDirectory.value = normalizeActivityDirectory(response.data.data?.activities)
+      const time = Number(response.data.data?.serverTime)
+      ranchClockOffset.value = time > 0 && Number.isFinite(time) ? (time > 1e12 ? time : time * 1000) - Date.now() : 0
       ranchLoadedAccountId.value = id
       return true
     }
@@ -188,761 +156,246 @@ async function load(force = false) {
         ranchLoading.value = false
     }
   }
-  return force ? activityStore.refresh(accountId()) : activityStore.lazyLoad(accountId())
+  return activityStore.refresh(accountId())
 }
 
-watch(currentAccountId, () => {
+watch([currentAccountId, () => props.space], () => {
+  directorySequence++
+  search.value = ''
+  pastOpen.value = false
+  ranchDirectory.value = []
+  ranchLoadedAccountId.value = ''
+  ranchClockOffset.value = 0
   if (props.space === 'ranch')
-    void load(true)
+    void refresh()
 }, { immediate: true })
+
 onUnmounted(() => directorySequence++)
-function validActivityTime(value: unknown): number | null {
-  const timestamp = Number(value)
-  return Number.isFinite(timestamp) && Number.isFinite(new Date(timestamp).getTime()) ? timestamp : null
-}
-function activityStatus(activity: ActivityDirectoryItemDto): ActivityStatus {
-  const startTime = validActivityTime(activity.startTime)
-  const endTime = validActivityTime(activity.endTime)
-  if (endTime !== null && serverNow.value >= endTime)
-    return 'ended'
-  if (startTime !== null && serverNow.value < startTime)
-    return 'upcoming'
-  return 'active'
-}
-function activityStatusLabel(activity: ActivityDirectoryItemDto) {
-  return { active: '进行中', upcoming: '未开始', ended: '已结束' }[activityStatus(activity)]
-}
-function isNewbieActivity(activity: ActivityDirectoryItemDto) {
-  return activity.activityIds.some(id => id === '2026092200' || id === '2026092201')
-}
-const LONG_TERM_MS = 365 * 24 * 60 * 60 * 1000
-/**
- * 常驻条目：新手福利，或开放期超过一年且工具没有对应玩法的条目。
- * 目录里的日期只是全局开放期，不代表账号有资格，所以不和限时活动混排，也不显示“进行中”。
- */
-function isStandingActivity(activity: ActivityDirectoryItemDto) {
-  if (activityStatus(activity) === 'ended')
-    return false
-  if (isNewbieActivity(activity))
-    return true
-  const startTime = validActivityTime(activity.startTime)
-  const endTime = validActivityTime(activity.endTime)
-  return !activityHasGameplay(activity) && startTime !== null && endTime !== null && endTime - startTime > LONG_TERM_MS
-}
-const timedActivities = computed(() => displayActivities.value.filter(activity => !isStandingActivity(activity)))
-const standingActivities = computed(() => displayActivities.value.filter(isStandingActivity))
-/** 进行中与即将开始的限时活动用大卡片；已结束的折叠到往期列表。 */
-const currentActivities = computed(() => timedActivities.value.filter(activity => activityStatus(activity) !== 'ended'))
-interface PastActivityRow { key: string, name: string, activity: ActivityDirectoryItemDto, ids: string[] }
-/** 同名同时间的往期条目（同一活动的多个子 ID）合并成一行。顺序沿用目录排序：结束越晚越靠前。 */
-const pastActivities = computed(() => {
-  const rows = new Map<string, PastActivityRow>()
-  for (const activity of timedActivities.value) {
-    if (activityStatus(activity) !== 'ended')
-      continue
-    const name = activityDisplayName(activity)
-    const key = `${name}|${activity.startTime ?? ''}|${activity.endTime ?? ''}`
-    const row = rows.get(key)
-    if (row)
-      row.ids.push(activity.id)
-    else
-      rows.set(key, { key, name, activity, ids: [activity.id] })
-  }
-  return [...rows.values()]
-})
-const pastGroups = computed(() => {
-  const groups: Array<{ key: string, label: string, rows: PastActivityRow[] }> = []
-  for (const row of pastActivities.value) {
-    const endTime = validActivityTime(row.activity.endTime)
-    const date = endTime === null ? null : new Date(endTime)
-    const key = date ? `${date.getFullYear()}-${date.getMonth()}` : 'unknown'
-    let group = groups.find(entry => entry.key === key)
-    if (!group) {
-      group = { key, label: date ? `${date.getFullYear()} 年 ${date.getMonth() + 1} 月结束` : '结束时间未知', rows: [] }
-      groups.push(group)
-    }
-    group.rows.push(row)
-  }
-  return groups
-})
-/**
- * 同名活动通常是同一玩法在不同时期复办。按“名称 + 起止时间”去重后统计期数，
- * 只统计当前目录里能看到的期次（包括进行中的那一期）。
- */
-const editionCounts = computed(() => {
-  const periods = new Map<string, Set<string>>()
-  for (const activity of timedActivities.value) {
-    const name = activityDisplayName(activity)
-    const set = periods.get(name) || new Set<string>()
-    set.add(`${activity.startTime ?? ''}|${activity.endTime ?? ''}`)
-    periods.set(name, set)
-  }
-  return new Map([...periods].map(([name, set]) => [name, set.size]))
-})
-const pastOpen = ref(false)
-const pickerSummary = computed(() => {
-  if (!hasActivities.value)
-    return '按当前账号读取活动'
-  const parts = [`${currentActivities.value.length} 个进行中`]
-  if (standingActivities.value.length)
-    parts.push(`${standingActivities.value.length} 项常驻`)
-  if (pastActivities.value.length)
-    parts.push(`${pastActivities.value.length} 个往期`)
-  return parts.join(' · ')
-})
-function activityDisplayName(activity: ActivityDirectoryItemDto) {
-  return activity.gameplayKey === 'pet' ? '萌宠日记' : activity.name
-}
-function activityIconSrc(activity: ActivityDirectoryItemDto) {
-  if (activity.gameplayKey === 'muge')
-    return '/activity-assets/muge/icon.png'
-  if (activity.activityIds.some(id => ['2026111800', '2026111801'].includes(id)))
-    return '/activity-assets/friend-recall/icon.png'
-  if (activity.gameplayKey === 'pet')
-    return '/activity-assets/pet-diary/S3Open_dog_1.png'
-  if (activity.gameplayKey === 'milk')
-    return '/activity-assets/milk-tea/logo.png'
-  if (activity.gameplayKey === 'wish' || activity.gameplayKey === 'happy')
-    return `/activity-assets/autumn/${activity.gameplayKey}.png`
-  return ''
-}
-const shortDateFormatter = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' })
-function formatShortPeriod(activity: ActivityDirectoryItemDto) {
-  const startTime = validActivityTime(activity.startTime)
-  const endTime = validActivityTime(activity.endTime)
-  const start = startTime === null ? '?' : shortDateFormatter.format(startTime)
-  const end = endTime === null ? '?' : shortDateFormatter.format(endTime)
-  return `${start} – ${end}`
-}
-function standingDescription(activity: ActivityDirectoryItemDto) {
-  return isNewbieActivity(activity) ? '新手开园福利：签到、开园特权与引导奖励' : '长期开放的常驻内容'
-}
-function standingPeriod(activity: ActivityDirectoryItemDto) {
-  const endTime = validActivityTime(activity.endTime)
-  if (activityStatus(activity) === 'active' && (endTime === null || endTime - serverNow.value > LONG_TERM_MS))
-    return '长期开放'
-  return formatActivityPeriod(activity)
-}
-function isTravelPass(activity: ActivityDirectoryItemDto) {
-  return activity.activityIds.some(id => id === '2026122501' || id === '2026122500')
-}
-function activityCanOpen(activity: ActivityDirectoryItemDto) {
-  return (isTravelPass(activity) || activityHasGameplay(activity)) && activityStatus(activity) === 'active'
-}
-function formatActivityPeriod(activity: ActivityDirectoryItemDto) {
-  const startTime = validActivityTime(activity.startTime)
-  const endTime = validActivityTime(activity.endTime)
-  const start = startTime === null ? '' : dateFormatter.format(startTime)
-  const end = endTime === null ? '' : dateFormatter.format(endTime)
-  if (start && end)
-    return `${start} - ${end}`
-  if (start)
-    return `${start} 开始`
-  if (end)
-    return `${end} 结束`
-  return '活动时间待定'
-}
-function openActivity(activity: ActivityDirectoryItemDto) {
-  if (!activityCanOpen(activity))
-    return
-  if (isTravelPass(activity))
-    void router.push({ name: 'pet-travel', query: { tab: 'pass' } })
-  else
-    emit('open', activity)
-}
 </script>
 
 <template>
-  <section class="activity-picker page-stack">
+  <section class="directory page-stack" aria-label="活动目录" :aria-busy="loading">
     <div class="page-toolbar">
-      <span class="text-sm text-gray-500">{{ pickerSummary }}</span>
-      <NButton :loading="loading" :disabled="!currentAccountId" @click="load(true)">
-        <template #icon>
-          <span class="i-carbon-renew" />
-        </template>
-        刷新
-      </NButton>
-    </div>
-    <div v-if="!currentAccountId" class="picker-state">
-      <div class="i-carbon-user-avatar" />
-      <strong>请先选择账号</strong>
-      <span>选择账号后查看当前活动</span>
-    </div>
-    <div v-else-if="loading && !accountDataLoaded" class="picker-state">
-      <div class="activity-spinner picker-spinner" />
-      <strong>正在加载活动</strong>
-    </div>
-    <div v-else-if="error && !hasActivities" class="picker-state">
-      <div class="i-carbon-warning-alt" />
-      <strong>活动加载失败</strong>
-      <span>{{ error }}</span>
-      <button type="button" :disabled="loading" @click="load(true)">
-        重新加载
+      <label class="search-box">
+        <span aria-hidden="true" class="i-carbon-search" />
+        <input v-model="search" type="search" placeholder="搜索活动名称或编号" aria-label="搜索活动名称或编号" :disabled="!displayActivities.length">
+      </label>
+      <button type="button" class="section-link refresh" :disabled="loading || !currentAccountId || !!opening" @click="refresh">
+        <span :class="loading ? 'i-carbon-circle-dash spinning' : 'i-carbon-renew'" aria-hidden="true" />
+        {{ loading ? '读取中' : '刷新' }}
       </button>
     </div>
-    <div v-else-if="accountDataLoaded && !loading && !hasActivities" class="picker-state empty-activities">
-      <div class="i-carbon-calendar" />
-      <strong>当前无活动</strong>
-      <span>服务器暂未返回活动配置</span>
-      <button type="button" @click="load(true)">
-        刷新活动
-      </button>
+    <div v-if="!currentAccountId" class="inset-group feedback" role="status">
+      选择游戏账号后即可查看活动
     </div>
-    <div v-else class="picker-sections">
-      <section class="picker-section" aria-labelledby="current-activities-title">
-        <h3 id="current-activities-title" class="picker-section__title">
-          进行中<small>{{ currentActivities.length }}</small>
-        </h3>
-        <div v-if="currentActivities.length" class="picker-list">
-          <button
-            v-for="activity in currentActivities"
-            :key="activity.id"
-            type="button"
-            class="activity-entry"
-            :class="[`activity-entry--${activityStatus(activity)}`, { 'activity-entry--supported': activityCanOpen(activity) }]"
-            :disabled="!activityCanOpen(activity)"
-            @click="openActivity(activity)"
-          >
-            <span class="activity-entry__topline">
-              <span class="activity-entry__icon"><PetMascot v-if="activity.gameplayKey === 'pet'" stage="puppy" class="activity-entry__pet" /><img v-else-if="activityIconSrc(activity)" :src="activityIconSrc(activity)" alt="" width="36" height="36" style="object-fit: contain"><span v-else class="i-carbon-calendar" /></span>
-              <span class="activity-entry__status">{{ activityStatusLabel(activity) }}</span>
-            </span>
-            <strong>{{ activityDisplayName(activity) }}</strong>
-            <span class="activity-entry__period">{{ formatActivityPeriod(activity) }}</span>
-            <span class="activity-entry__footer">
-              <small>{{ activity.id }}</small>
-              <span v-if="activityCanOpen(activity)">查看详情 <span class="i-carbon-arrow-right" /></span>
-              <span v-else-if="activityStatus(activity) === 'upcoming'">活动未开始 <span class="i-carbon-locked" /></span>
-              <span v-else>等待活动适配 <span class="i-carbon-locked" /></span>
-            </span>
+    <template v-else>
+      <p v-if="error" class="inset-group feedback" role="alert">
+        {{ error }}
+      </p>
+      <div v-if="!directory.sections.length && !directory.pastCount && !error" class="inset-group feedback" role="status">
+        <span class="i-carbon-calendar" aria-hidden="true" />
+        <span v-if="loading">正在读取活动</span>
+        <template v-else-if="search.trim()">
+          没有找到匹配的活动
+          <button class="section-link" type="button" @click="search = ''">
+            清除搜索
           </button>
-        </div>
-        <p v-else class="picker-section__empty">
-          当前没有进行中的限时活动
-        </p>
-
-        <!-- 常驻条目不是限时活动：用一条窄提示带挂在进行中下方，按内容宽度排列。 -->
-        <div v-if="standingActivities.length" class="standing-strip" aria-label="常驻与福利">
-          <span class="standing-strip__label">常驻</span>
-          <component
-            :is="activityCanOpen(activity) ? 'button' : 'span'"
-            v-for="activity in standingActivities"
-            :key="activity.id"
-            :type="activityCanOpen(activity) ? 'button' : undefined"
-            class="standing-chip"
-            :class="{ 'standing-chip--supported': activityCanOpen(activity) }"
-            @click="activityCanOpen(activity) && openActivity(activity)"
-          >
-            <span class="standing-chip__icon" :class="isNewbieActivity(activity) ? 'i-carbon-gift' : 'i-carbon-calendar'" aria-hidden="true" />
-            <strong>{{ activity.name }}</strong>
-            <span class="standing-chip__desc">{{ standingDescription(activity) }}</span>
-            <span class="standing-chip__meta">{{ standingPeriod(activity) }}<template v-if="isNewbieActivity(activity) && !activityCanOpen(activity)"> · 资格以游戏内为准</template></span>
-            <span v-if="activityCanOpen(activity)" class="i-carbon-arrow-right" aria-hidden="true" />
-          </component>
+        </template>
+        <span v-else>当前账号暂无{{ space === 'ranch' ? '牧场' : '农场' }}活动</span>
+      </div>
+      <section v-for="section of directory.sections" :key="section.key" class="activity-section">
+        <h2 class="section-heading">
+          {{ section.title }}
+          <span class="count">{{ section.rows.length }}</span>
+        </h2>
+        <div class="inset-group rows">
+          <ActivityDirectoryRow
+            v-for="entry in section.rows"
+            :key="currentAccountId + ':' + entry.id"
+            :entry="entry"
+            :now="serverNow"
+            :opening="opening"
+            @open="openActivity"
+          />
         </div>
       </section>
-
-      <section v-if="pastActivities.length" class="picker-section" aria-labelledby="past-activities-title">
-        <button
-          id="past-activities-title"
-          type="button"
-          class="picker-section__title picker-section__toggle"
-          :aria-expanded="pastOpen"
-          aria-controls="past-activities-list"
-          @click="pastOpen = !pastOpen"
-        >
-          往期活动<small>{{ pastActivities.length }}</small>
-          <span class="picker-section__chevron i-carbon-chevron-down" :class="{ 'is-open': pastOpen }" aria-hidden="true" />
+      <section v-if="directory.pastCount" class="inset-group archive">
+        <button class="row" type="button" aria-controls="past-activities" :aria-expanded="pastOpen" @click="pastOpen = !pastOpen">
+          <span class="i-carbon-time" aria-hidden="true" />
+          <strong>已结束</strong>
+          <span class="count">{{ directory.pastCount }}</span>
+          <span class="i-carbon-chevron-down" :class="{ expanded: pastOpen }" aria-hidden="true" />
         </button>
-        <div v-if="pastOpen" id="past-activities-list" class="past-list">
-          <div v-for="group in pastGroups" :key="group.key" class="past-group">
-            <h4>{{ group.label }}</h4>
-            <ul>
-              <li v-for="row in group.rows" :key="row.key" class="past-row">
-                <span class="past-row__icon"><img v-if="activityIconSrc(row.activity)" :src="activityIconSrc(row.activity)" alt=""><span v-else class="i-carbon-calendar" /></span>
-                <span class="past-row__name">
-                  <strong>{{ row.name }}</strong>
-                  <span v-if="(editionCounts.get(row.name) || 0) > 1" class="past-row__edition" title="目录中同名活动的不同期次数">共 {{ editionCounts.get(row.name) }} 期</span>
-                </span>
-                <span class="past-row__period">{{ formatShortPeriod(row.activity) }}</span>
-                <span class="past-row__ids" :title="row.ids.join('、')">{{ row.ids[0] }}<template v-if="row.ids.length > 1"> 等 {{ row.ids.length }} 个</template></span>
-              </li>
-            </ul>
-          </div>
+        <div v-if="pastOpen" id="past-activities">
+          <section v-for="[label, rows] in directory.months" :key="label" class="month">
+            <h3>{{ label }}</h3>
+            <ActivityDirectoryRow
+              v-for="entry in rows"
+              :key="currentAccountId + ':' + entry.id"
+              :entry="entry"
+              :now="serverNow"
+              :opening="opening"
+              :editions="directory.editions.get(entry.name)?.size"
+            />
+          </section>
         </div>
       </section>
-    </div>
+    </template>
   </section>
 </template>
 
 <style scoped>
-.activity-picker {
-  width: 100%;
+.directory {
+  max-width: 1040px;
+  color: var(--ui-ink);
+  margin-inline: auto;
+}
+
+.search-box {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  color: var(--ui-muted);
+  background: var(--ui-surface);
+  border-radius: 12px;
+}
+
+.search-box input {
+  flex: 1;
+  width: 0;
+  min-height: 44px;
+  background: transparent;
   color: var(--ui-ink);
+  font-size: 16px;
+  outline: none;
+  border: 0;
 }
 
-.picker-sections {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-  gap: 24px;
+.search-box:focus-within {
+  outline: 2px solid var(--ui-primary);
 }
 
-.picker-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.search-box input::placeholder {
+  color: var(--ui-muted);
 }
 
-.picker-section__title {
-  display: flex;
-  align-items: baseline;
+.refresh {
   gap: 6px;
-  margin: 0;
-  color: var(--ui-ink);
-  font-size: 14px;
-  font-weight: var(--fw-650);
+  min-height: 44px;
+  padding: 0 6px;
 }
 
-.picker-section__title small {
-  color: var(--ui-subtle);
-  font-size: 12px;
-  font-weight: var(--fw-400);
+.refresh:disabled {
+  color: var(--ui-muted);
+}
+
+.activity-section,
+.feedback {
+  margin: 0 0 20px;
+}
+
+.section-heading {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.count {
+  color: var(--ui-muted);
+  font-weight: 400;
+  letter-spacing: normal;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 
-.picker-section__empty {
-  margin: 0;
-  padding: 18px 16px;
-  border: 1px dashed var(--ui-border-strong);
-  border-radius: var(--ui-radius-card);
-  color: var(--ui-muted);
-  font-size: 13px;
-  text-align: center;
+.rows,
+.archive {
+  overflow: hidden;
 }
 
-.standing-strip {
+.row {
   display: flex;
-  flex-wrap: wrap;
+  position: relative;
   align-items: center;
-  gap: 8px;
-}
-
-.standing-strip__label {
-  color: var(--ui-subtle);
-  font-size: 12px;
-}
-
-.standing-chip {
-  display: inline-flex;
-  max-width: 100%;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px 6px 8px;
-  border: 1px solid color-mix(in srgb, var(--ui-warning) 22%, var(--ui-border));
-  border-radius: 999px;
-  color: var(--ui-ink);
-  background: var(--ui-warning-soft);
-  font-size: 12px;
-  line-height: 18px;
+  gap: 14px;
+  width: 100%;
+  min-height: 54px;
+  padding: 14px var(--group-inset);
+  color: inherit;
   text-align: left;
 }
 
-.standing-chip--supported {
-  cursor: pointer;
-}
-
-.standing-chip--supported:hover {
-  border-color: var(--ui-warning);
-}
-
-.standing-chip:focus-visible {
+button.row:focus-visible {
   outline: 2px solid var(--ui-primary);
-  outline-offset: 2px;
+  outline-offset: -3px;
+  border-radius: 10px;
 }
 
-.standing-chip__icon {
-  flex: none;
-  color: var(--ui-warning);
-  font-size: 15px;
+button.row:active {
+  background-color: var(--ui-primary-soft);
 }
 
-.standing-chip strong {
-  flex: none;
-  font-size: 13px;
-  font-weight: var(--fw-650);
+@media (hover: hover) {
+  button.row:hover {
+    background-color: var(--ui-primary-soft);
+  }
 }
 
-.standing-chip__desc {
-  min-width: 0;
-  overflow: hidden;
+strong {
+  font-size: 16px;
+  font-weight: var(--fw-600);
+}
+
+.archive > button {
+  gap: 10px;
   color: var(--ui-muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.standing-chip__meta {
-  flex: none;
-  color: var(--ui-subtle);
-  font-size: 11px;
-  white-space: nowrap;
+.archive .count {
+  margin-left: auto;
 }
 
-.picker-section__toggle {
-  align-self: flex-start;
-  align-items: center;
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.picker-section__toggle:hover {
-  color: var(--ui-primary);
-}
-
-.picker-section__toggle:focus-visible {
-  outline: 2px solid var(--ui-primary);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-
-.picker-section__chevron {
-  color: var(--ui-subtle);
-  font-size: 14px;
-  transition: transform var(--spring-drag-duration) var(--spring-drag);
-}
-
-.picker-section__chevron.is-open {
+.expanded {
   transform: rotate(180deg);
 }
 
-/* 往期活动：按结束月份分组的紧凑列表，一条一行，信息按列对齐。 */
-.past-list {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.past-group h4 {
-  margin: 0 0 6px;
-  color: var(--ui-subtle);
-  font-size: 12px;
-  font-weight: var(--fw-500);
-}
-
-.past-group ul {
+.month h3 {
   margin: 0;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--ui-border);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--ui-surface) 70%, transparent);
-  list-style: none;
-}
-
-.past-row {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) 120px 150px;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 14px;
+  padding: 8px var(--group-inset);
+  font-size: 14px;
+  font-weight: var(--fw-600);
   color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.past-row + .past-row {
-  border-top: 1px solid var(--ui-border);
-}
-
-.past-row__icon {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  border-radius: 6px;
-  color: var(--ui-subtle);
   background: var(--ui-bg-soft);
-  font-size: 13px;
 }
 
-.past-row__icon img {
-  width: 22px;
-  height: 22px;
-  object-fit: contain;
-  filter: saturate(0.6);
-}
-
-.past-row__name {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-}
-
-.past-row__edition {
-  flex: none;
-  padding: 0 6px;
-  border-radius: 5px;
-  color: var(--ui-blue);
-  background: var(--ui-blue-soft);
-  font-size: 10px;
-  line-height: 16px;
-}
-
-.past-row strong {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ui-ink);
-  font-size: 13px;
-  font-weight: var(--fw-500);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.past-row__period,
-.past-row__ids {
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.past-row__ids {
-  overflow: hidden;
-  color: var(--ui-subtle);
-  font-size: 11px;
-  text-align: right;
-  text-overflow: ellipsis;
-}
-
-.picker-list {
-  width: 100%;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0;
-}
-
-.picker-state {
-  width: 100%;
-  min-height: 300px;
+.feedback {
   display: flex;
   flex-direction: column;
+  gap: 12px;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  margin: 0 auto;
-  padding: 30px;
   color: var(--ui-muted);
+  padding: 40px var(--group-inset);
   text-align: center;
 }
 
-.picker-state > div {
-  font-size: 38px;
+.feedback[role='alert'] {
+  padding-block: 14px;
 }
 
-.picker-state strong {
-  color: var(--ui-ink);
-  font-size: 18px;
+.feedback > span:first-child {
+  font-size: 26px;
 }
 
-.picker-state span {
-  max-width: 420px;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.picker-state button {
-  min-height: 36px;
-  margin-top: 8px;
-  padding: 0 15px;
-  border: 1px solid var(--ui-border);
-  border-radius: 6px;
-  color: var(--ui-primary);
-  background: var(--ui-surface);
-  font-weight: var(--fw-700);
-  cursor: pointer;
-}
-
-.picker-state button:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
-.picker-state .picker-spinner {
-  width: 42px;
-  height: 42px;
-  font-size: 0;
-}
-
-.activity-entry {
-  position: relative;
-  min-height: 168px;
-  display: flex;
-  overflow: hidden;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 0;
-  padding: 16px;
-  border: 1px solid var(--ui-border);
-  border-radius: 8px;
-  color: var(--ui-ink);
-  text-align: left;
-  background: var(--ui-surface);
-  box-shadow: var(--ui-shadow-sm);
-  cursor: pointer;
-  appearance: none;
-}
-
-.activity-entry--supported:hover {
-  border-color: rgba(var(--ui-primary-rgb), 0.3);
-  box-shadow: var(--ui-shadow-md);
-  transform: translateY(-1px);
-}
-
-.activity-entry--upcoming {
-  border-color: rgba(186, 125, 27, 0.3);
-}
-
-.activity-entry--ended {
-  border-color: rgba(89, 102, 97, 0.18);
-  background: color-mix(in srgb, var(--ui-surface-soft) 70%, transparent);
-}
-
-.activity-entry:disabled {
-  cursor: default;
-  opacity: 1;
-}
-
-.activity-entry__topline,
-.activity-entry__footer {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.activity-entry__topline {
-  margin-bottom: 17px;
-}
-
-.activity-entry__icon {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 7px;
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-}
-
-.activity-entry__icon > span {
-  font-size: 16px;
-}
-
-.activity-entry__status {
-  padding: 3px 8px;
-  border: 1px solid rgba(var(--ui-primary-rgb), 0.18);
-  border-radius: 999px;
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-  font-size: 10px;
-  font-weight: var(--fw-700);
-}
-
-.activity-entry--upcoming .activity-entry__icon,
-.activity-entry--upcoming .activity-entry__status {
-  color: var(--ui-warning);
-  background: var(--ui-warning-soft);
-}
-
-.activity-entry--ended .activity-entry__icon,
-.activity-entry--ended .activity-entry__status {
-  color: var(--ui-muted);
-  background: var(--ui-bg-soft);
-}
-
-.activity-entry > strong {
-  width: 100%;
-  overflow: hidden;
-  color: var(--ui-ink);
-  font-size: 17px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.activity-entry__period {
-  margin-top: 5px;
-  color: var(--ui-muted);
-  font-size: 11px;
-}
-
-.activity-entry__footer {
-  margin-top: auto;
-  padding-top: 15px;
-  color: var(--ui-muted);
-}
-
-.activity-entry__footer > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  font-weight: var(--fw-700);
-}
-
-.activity-entry--supported .activity-entry__footer > span {
-  color: var(--ui-primary);
-}
-
-.activity-entry__footer small {
-  color: var(--ui-muted);
-  font-size: 10px;
-}
-
-.activity-entry__footer .i-carbon-arrow-right,
-.activity-entry__footer .i-carbon-locked {
-  font-size: 13px;
-}
-
-@media (max-width: 1100px) and (min-width: 621px) {
-  .picker-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 620px) {
-  .past-row {
-    grid-template-columns: 24px minmax(0, 1fr) auto;
-    gap: 2px 10px;
+@media (prefers-reduced-motion: no-preference) {
+  .spinning {
+    animation: spin 1s linear infinite;
   }
 
-  .past-row__ids {
-    display: none;
+  @keyframes spin {
+    to { transform: rotate(360deg); }
   }
-
-  .standing-chip {
-    flex-wrap: wrap;
-    border-radius: 12px;
-  }
-
-  .standing-chip__desc {
-    flex-basis: 100%;
-    white-space: normal;
-  }
-
-  .picker-list {
-    grid-template-columns: 1fr;
-  }
-
-  .activity-entry {
-    min-height: 164px;
-  }
-}
-.activity-entry__icon .activity-entry__pet {
-  width: 26px;
-  height: 26px;
 }
 </style>

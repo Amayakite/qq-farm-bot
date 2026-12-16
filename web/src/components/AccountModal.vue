@@ -2,12 +2,12 @@
 import { NCard } from 'naive-ui/es/card'
 import { NModal } from 'naive-ui/es/modal'
 import { NRadio, NRadioGroup } from 'naive-ui/es/radio'
-import { NTab, NTabs } from 'naive-ui/es/tabs'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseTextarea from '@/components/ui/BaseTextarea.vue'
+import { useScanMethods } from '@/composables/useScanMethods'
 
 type Platform = 'qq' | 'wx'
 type ScanStatus = 'queued' | 'creating' | 'waiting_scan' | 'scanned' | 'authorizing' | 'releasing' | 'completed' | 'cancelled' | 'expired' | 'failed'
@@ -16,6 +16,7 @@ interface ScanTask {
   status: ScanStatus
   qrImage?: string
   error?: string
+  errorType?: string
 }
 
 const props = defineProps<{
@@ -43,16 +44,14 @@ const form = reactive({ name: '', code: '', platform: 'qq' as Platform })
 const loading = ref(false)
 const errorMessage = ref('')
 const activeLoginTab = ref<'code' | Platform>('code')
-const loginSettingsLoaded = ref(false)
-const loginSettings = ref({ qqQrLogin: false, wechatQrLogin: false })
-const wxChannels = ref<Array<{ id: string, label: string, canRefresh: boolean, available: boolean }>>([])
-const wxChannel = ref('appstore')
-let settingsVersion = 0
 const editPlatform = computed<Platform>(() => props.editData?.platform === 'wx' ? 'wx' : 'qq')
-const availablePlatforms = computed(() => ({
-  qq: loginSettings.value.qqQrLogin && (!props.editData || editPlatform.value === 'qq'),
-  wx: loginSettings.value.wechatQrLogin && (!props.editData || editPlatform.value === 'wx'),
-}))
+const {
+  settings, available: availablePlatforms, channel: wxChannel, channels: wxChannels,
+  channelState, canStartWx, canUse, load, loadChannels, clear,
+} = useScanMethods(async (path) => {
+  const response = await api.get(path, { skipErrorToast: true, timeout: 6000 } as any)
+  return response.data?.data
+}, () => props.editData ? editPlatform.value : undefined)
 
 const scan = ref<ScanTask | null>(null)
 const scanStarting = ref(false)
@@ -62,39 +61,41 @@ const finishingScan = computed(() => scan.value?.status === 'authorizing' || sca
 const scanMessage = computed(() => scanStarting.value ? '正在申请扫码' : scan.value ? messages[scan.value.status] : '')
 const scanLabel = computed(() => activeLoginTab.value === 'wx' ? '微信扫码登录' : 'QQ扫码登录')
 const scanImageLabel = computed(() => activeLoginTab.value === 'wx' ? '微信登录二维码' : 'QQ登录二维码')
+const waitSeconds = ref(0)
+const otherChannel = computed(() => {
+  const task = scan.value
+  if (activeLoginTab.value !== 'wx' || task?.status !== 'failed' || !task.errorType?.startsWith('wx_'))
+    return
+  return wxChannels.value.find(c => c.id !== wxChannel.value && canUse(c) && c.canRefresh)
+})
+let startedAt = 0
 let scanVersion = 0
+let dialogVersion = 0
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let lastRequest: { id: string, intent: string } | undefined
 
+let pollFailureSince = 0
+
 async function loadLoginSettings() {
-  const version = ++settingsVersion
-  loginSettingsLoaded.value = false
-  try {
-    const response = await api.get('/api/settings/login-config', { skipErrorToast: true } as any)
-    if (version !== settingsVersion)
-      return
-    const data = response.data?.data
-    loginSettings.value = { qqQrLogin: data?.qqQrLogin === true, wechatQrLogin: data?.wechatQrLogin === true }
-    if (loginSettings.value.wechatQrLogin) {
-      try {
-        const channels = await api.get('/api/account-scan/wx-channels', { skipErrorToast: true } as any)
-        if (version === settingsVersion && Array.isArray(channels.data?.data))
-          wxChannels.value = channels.data.data
-      }
-      catch { wxChannels.value = [] }
-    }
-  }
-  catch {
-    if (version === settingsVersion)
-      loginSettings.value = { qqQrLogin: false, wechatQrLogin: false }
-  }
-  finally {
-    if (version === settingsVersion)
-      loginSettingsLoaded.value = true
-  }
+  // 重登时直接选中原平台，仅在用户点击后申请二维码。
+  if (await load() && !loading.value && !form.code && props.editData && availablePlatforms.value[editPlatform.value])
+    activeLoginTab.value = editPlatform.value
+}
+
+function cancelable(task: ScanTask) {
+  return !terminal.has(task.status) && task.status !== 'authorizing' && task.status !== 'releasing'
+}
+
+function readTask(value: ScanTask | undefined, id?: string) {
+  if (!value?.id || (id && value.id !== id) || !Object.prototype.hasOwnProperty.call(messages, value.status))
+    throw new Error('未收到扫码状态，请稍后重试')
+  return value
 }
 
 async function submitManual() {
+  if (loading.value)
+    return
+  const version = dialogVersion
   errorMessage.value = ''
   const name = form.name.trim()
   if (!name) {
@@ -118,16 +119,20 @@ async function submitManual() {
       loginType: 'manual',
       ...(props.editData?.id ? { id: props.editData.id } : {}),
     }, { skipErrorToast: true } as any)
+    if (version !== dialogVersion)
+      return
     if (!response.data?.ok)
       throw new Error(getApiErrorMessage(response.data))
     emit('saved')
     close()
   }
   catch (error) {
-    errorMessage.value = getApiErrorMessage(error, '保存账号失败')
+    if (version === dialogVersion)
+      errorMessage.value = getApiErrorMessage(error, '保存账号失败')
   }
   finally {
-    loading.value = false
+    if (version === dialogVersion)
+      loading.value = false
   }
 }
 
@@ -143,12 +148,15 @@ function resetScan() {
   scanStarting.value = false
   scanError.value = ''
   lastRequest = undefined
-  if (previous && !terminal.has(previous.status) && previous.status !== 'authorizing' && previous.status !== 'releasing')
+  pollFailureSince = 0
+  if (previous && cancelable(previous))
     void cancelScan(previous.id)
 }
 
 function applyTask(task: ScanTask, version: number) {
+  pollFailureSince = 0
   scan.value = task
+  waitSeconds.value = Math.max(0, Math.floor((Date.now() - startedAt) / 1000))
   scanError.value = task.error || ''
   if (task.status === 'completed') {
     emit('saved')
@@ -163,26 +171,40 @@ async function pollScan(id: string, version: number) {
   try {
     const response = await api.get(`${taskPath}/${id}`, { skipErrorToast: true } as any)
     if (version === scanVersion)
-      applyTask(response.data.data, version)
+      applyTask(readTask(response.data?.data, id), version)
   }
   catch (error: any) {
     if (version !== scanVersion)
       return
-    if (!error.response || error.response.status >= 500) {
-      scanError.value = '连接暂时中断，正在重新获取扫码状态'
+    const transient = !error.response || error.response.status === 429 || error.response.status >= 500
+    pollFailureSince ||= Date.now()
+    if (transient && Date.now() - pollFailureSince < 30000) {
+      scanError.value = '正在恢复连接，请勿重复扫码'
       pollTimer = setTimeout(() => void pollScan(id, version), 3000)
     }
     else {
-      if (scan.value)
-        scan.value = { id, status: 'failed' }
-      scanError.value = getApiErrorMessage(error, '扫码任务已失效')
+      const submitted = finishingScan.value || scan.value?.status === 'scanned'
+      if (transient && !submitted)
+        void cancelScan(id)
+      scan.value = { id, status: 'failed' }
+      scanError.value = submitted
+        ? '未收到保存结果，请先关闭并在账号列表中核对'
+        : transient ? '扫码连接中断，请重新获取二维码' : getApiErrorMessage(error, '扫码任务已失效')
     }
   }
 }
 
+function useOtherChannel() {
+  const next = otherChannel.value
+  if (!next || scanInProgress.value)
+    return
+  wxChannel.value = next.id
+  void startScan()
+}
+
 async function startScan() {
   const platform = activeLoginTab.value
-  if (platform === 'code' || !availablePlatforms.value[platform] || scanInProgress.value)
+  if (platform === 'code' || !availablePlatforms.value[platform] || scanInProgress.value || (platform === 'wx' && !canStartWx.value))
     return
   const name = form.name.trim()
   const accountId = props.editData?.id === undefined ? undefined : String(props.editData.id)
@@ -194,12 +216,14 @@ async function startScan() {
   const version = ++scanVersion
   scan.value = null
   scanError.value = ''
+  waitSeconds.value = 0
+  startedAt = Date.now()
   scanStarting.value = true
   try {
     const response = await api.post(taskPath, { platform, accountId, name, requestId: lastRequest!.id, ...(platform === 'wx' ? { channel: wxChannel.value } : {}) }, { skipErrorToast: true } as any)
-    const task = response.data.data as ScanTask
+    const task = readTask(response.data?.data)
     if (version !== scanVersion) {
-      if (!terminal.has(task.status))
+      if (cancelable(task))
         void cancelScan(task.id)
       return
     }
@@ -220,24 +244,32 @@ function close() {
   emit('close')
 }
 
-watch(() => props.show, (show) => {
+watch([() => props.show, () => props.editData?.id], ([show]) => {
+  dialogVersion++
+  loading.value = false
   resetScan()
+  clear()
+  form.code = ''
   if (show) {
     errorMessage.value = ''
     activeLoginTab.value = 'code'
-    wxChannel.value = 'appstore'
     form.name = props.editData?.name || ''
-    form.code = ''
     form.platform = editPlatform.value
     void loadLoginSettings()
   }
 }, { immediate: true })
 
-watch([activeLoginTab, wxChannel], () => {
+watch([activeLoginTab, wxChannel], ([tab]) => {
   errorMessage.value = ''
   resetScan()
+  if (tab === 'wx')
+    void loadChannels()
+}, { flush: 'sync' })
+onBeforeUnmount(() => {
+  dialogVersion++
+  clear()
+  resetScan()
 })
-onBeforeUnmount(resetScan)
 </script>
 
 <template>
@@ -249,7 +281,7 @@ onBeforeUnmount(resetScan)
   >
     <NCard
       class="account-modal-card"
-      :title="editData ? '编辑账号' : '添加账号'"
+      :title="editData ? '重新登录' : '添加账号'"
       :bordered="false"
       :closable="!loading"
       @close="close"
@@ -260,17 +292,16 @@ onBeforeUnmount(resetScan)
           {{ errorMessage }}
         </div>
 
-        <NTabs v-if="loginSettingsLoaded" v-model:value="activeLoginTab" class="mb-4" type="line">
-          <NTab name="code">
-            输入 Code 登录
-          </NTab>
-          <NTab v-if="availablePlatforms.wx" name="wx">
-            微信扫码登录
-          </NTab>
-          <NTab v-if="availablePlatforms.qq" name="qq">
-            QQ扫码登录
-          </NTab>
-        </NTabs>
+        <div v-if="settings === 'loading'" class="login-hint" role="status">正在读取扫码方式…</div>
+        <div v-else-if="settings === 'error'" class="login-hint" role="alert">
+          暂时无法读取扫码方式
+          <button type="button" @click="loadLoginSettings">重试</button>
+        </div>
+        <div v-else-if="availablePlatforms.qq || availablePlatforms.wx" class="login-methods" role="group" aria-label="登录方式">
+          <button v-if="availablePlatforms.qq" type="button" :disabled="loading || finishingScan" :aria-pressed="activeLoginTab === 'qq'" @click="activeLoginTab = 'qq'">QQ 扫码</button>
+          <button v-if="availablePlatforms.wx" type="button" :disabled="loading || finishingScan" :aria-pressed="activeLoginTab === 'wx'" @click="activeLoginTab = 'wx'">微信扫码</button>
+          <button type="button" :disabled="loading || finishingScan" :aria-pressed="activeLoginTab === 'code'" @click="activeLoginTab = 'code'">输入 Code</button>
+        </div>
 
         <div v-if="activeLoginTab === 'code'" class="space-y-4">
           <BaseInput
@@ -309,11 +340,17 @@ onBeforeUnmount(resetScan)
             </BaseButton>
           </div>
         </div>
-        <div v-else class="space-y-4" role="tabpanel" :aria-label="scanLabel">
+        <div v-else class="space-y-4" role="group" :aria-label="scanLabel">
+          <div v-if="activeLoginTab === 'wx' && channelState === 'loading'" class="login-hint" role="status">正在读取微信渠道…</div>
+          <div v-else-if="activeLoginTab === 'wx' && channelState === 'error' && !scanInProgress" class="login-hint" role="alert">
+            渠道列表暂不可用，可以先试用应用宝
+            <button type="button" @click="loadChannels">重试</button>
+          </div>
+          <div v-else-if="activeLoginTab === 'wx' && !canStartWx" class="login-hint" role="status">暂无适用于此账号的扫码渠道，可改用 Code 登录。</div>
           <label v-if="activeLoginTab === 'wx' && wxChannels.length" class="block text-sm">
             <span class="mb-1 block">微信扫码渠道</span>
             <select v-model="wxChannel" class="w-full rounded-lg border bg-transparent p-2" :disabled="scanInProgress">
-              <option v-for="channel in wxChannels" :key="channel.id" :value="channel.id" :disabled="!channel.available || (!!editData && !channel.canRefresh)">
+              <option v-for="channel in wxChannels" :key="channel.id" :value="channel.id" :disabled="!canUse(channel)">
                 {{ channel.label }}{{ channel.canRefresh ? ' · 支持续期' : ' · 掉线需重新扫码' }}
               </option>
             </select>
@@ -330,25 +367,33 @@ onBeforeUnmount(resetScan)
             class="farm-input"
           />
           <p v-if="activeLoginTab === 'wx'" class="text-xs leading-5 text-gray-500 dark:text-gray-400">
-            扫码后如取得可续期授权，服务器会加密保存以恢复托管；授权失效时仍需重新扫码。
+            可续期授权会加密保存，用于恢复托管。授权失效后需要重新扫码。
           </p>
-          <div v-if="scan || scanStarting || scanError" class="min-h-64 flex flex-col items-center justify-center gap-3">
-            <div v-if="scan?.qrImage" class="bg-white p-2">
+          <div v-if="scan || scanStarting || scanError" class="scan-status flex flex-col items-center justify-center gap-3">
+            <div v-if="scan?.status === 'waiting_scan' && scan.qrImage" class="scan-qr">
               <img :src="scan.qrImage" :alt="scanImageLabel" class="h-52 w-52">
             </div>
-            <p v-if="scanMessage" role="status" class="text-center text-sm" :style="{ color: 'var(--theme-text)' }">
+            <span v-else-if="scan?.status === 'scanned'" aria-hidden="true" class="i-carbon-checkmark-filled text-3xl text-green-600" />
+            <span v-else-if="scanInProgress" aria-hidden="true" class="i-carbon-circle-dash animate-spin text-2xl" />
+            <p v-if="scanMessage" role="status" class="text-center text-sm">
               {{ scanMessage }}
+            </p>
+            <p v-if="waitSeconds >= 5 && (scan?.status === 'queued' || scan?.status === 'creating')" class="text-center text-xs" style="color: var(--ui-muted)">
+              已等待 {{ waitSeconds }} 秒，二维码会自动显示
             </p>
             <p v-if="scanError" role="alert" class="text-center text-sm text-red-500">
               {{ scanError }}
             </p>
+            <BaseButton v-if="otherChannel" variant="secondary" @click="useOtherChannel">
+              改用{{ otherChannel.label }}获取二维码
+            </BaseButton>
           </div>
           <div class="flex justify-end gap-2">
             <BaseButton variant="outline" @click="close">
               {{ finishingScan ? '关闭' : '取消' }}
             </BaseButton>
-            <BaseButton v-if="!scan || !scanInProgress" variant="primary" :loading="scanStarting" @click="startScan">
-              {{ scan ? '重新获取二维码' : '获取二维码' }}
+            <BaseButton v-if="!scanInProgress" variant="primary" :disabled="activeLoginTab === 'wx' && !canStartWx" @click="startScan">
+              {{ scan || scanError ? '重新获取二维码' : '获取二维码' }}
             </BaseButton>
           </div>
         </div>
@@ -364,5 +409,34 @@ onBeforeUnmount(resetScan)
 
 .account-modal-content {
   max-height: calc(90vh - 100px);
+  max-height: calc(93dvh - 100px);
+  overscroll-behavior: contain;
 }
+.login-methods {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  margin-bottom: 20px;
+  background: var(--ui-border);
+}
+.login-methods button {
+  flex: 1;
+  min-height: 40px;
+  border-radius: 9px;
+  font-size: 14px;
+  color: var(--ui-ink);
+}
+.login-methods button[aria-pressed=true] {
+  background: var(--ui-surface-solid);
+  box-shadow: var(--ui-shadow-sm);
+  font-weight: 600;
+}
+.login-hint { color: var(--ui-muted); margin-bottom: 12px; }
+.login-hint button { color: var(--ui-primary); min-height: 44px; padding: 0 8px; }
+.scan-status { padding: 10px 0; color: var(--ui-ink); }
+.scan-qr { padding: 12px; background: #fff; color-scheme: light; border-radius: 12px; }
+.scan-status img { max-width: 100%; height: auto; aspect-ratio: 1; }
+select { min-height: 44px; color: var(--ui-ink); border-color: var(--ui-border); }
+select option { background: var(--ui-surface-solid); }
 </style>

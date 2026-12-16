@@ -24,6 +24,12 @@ let buyPausedNoGoldDateKey: string = '';
 let freeGiftDoneDateKey: string = '';
 let freeGiftLastAt: number = 0;
 let freeGiftLastCheckAt: number = 0;
+let freeGiftCheckDate = '';
+let freeGiftResult = '';
+let freeGiftError = '';
+let giftCheckRunning = false;
+// 每个账号 worker 独立持有。当前业务进程内同日重新触发也不重复提交，重启后按商城实际库存和限购状态判断。
+const submittedGifts = new Set<number>();
 
 async function getMallListBySlotType(slotType: number = 1, subSlotType: number = 0): Promise<any> {
     const body: Uint8Array = types.GetMallListBySlotTypeRequest.encode(types.GetMallListBySlotTypeRequest.create({
@@ -309,58 +315,76 @@ function isDoneTodayByKey(key: string): boolean {
     return String(key || '') === getSystemDateKey();
 }
 
+function canCollectGift(good: any): boolean {
+    const id = Number(good?.goods_id);
+    const limit = good?.purchase_limit;
+    return Number.isSafeInteger(id) && id > 0 && good?.is_free === true && good.is_available === true
+        && !good.is_owned && !good.ad_only && !good.share?.share_only
+        && !!good.price && String(good.price.count ?? 0) === '0'
+        && (!limit || !toNum(limit.limit_count) || toNum(limit.bought_count) < toNum(limit.limit_count));
+}
+
 async function buyFreeGifts(force: boolean = false): Promise<number> {
-    const now: number = Date.now();
-    if (!force && isDoneTodayByKey(freeGiftDoneDateKey)) return 0;
-    if (!force && now - freeGiftLastCheckAt < BUY_COOLDOWN_MS) return 0;
+    const now = Date.now();
+    const day = getSystemDateKey();
+    if (giftCheckRunning || (freeGiftCheckDate === day && (freeGiftResult === 'error' || freeGiftResult === 'partial'))) return 0;
+    if (!force && freeGiftCheckDate === day && (freeGiftDoneDateKey === day || now - freeGiftLastCheckAt < BUY_COOLDOWN_MS)) return 0;
+    if (freeGiftCheckDate !== day) {
+        submittedGifts.clear();
+        freeGiftLastAt = 0;
+    }
+    freeGiftCheckDate = day;
     freeGiftLastCheckAt = now;
-
+    freeGiftDoneDateKey = '';
+    giftCheckRunning = true;
     try {
-        const goods: any[] = await getMallGoodsList(1);
-        const free: any[] = goods.filter((g: any) => !!g && g.is_free === true && g.is_available === true && !g.ad_only && !g.share?.share_only && toNum(g.price?.count) === 0 && Number(g.goods_id || 0) > 0);
-        if (!free.length) {
-            freeGiftDoneDateKey = getSystemDateKey();
-            log('商城', '今日暂无可领取免费礼包', {
-                module: 'task',
-                event: FREE_GIFTS_DAILY_KEY,
-                result: 'none',
-            });
-            return 0;
-        }
-
-        let bought: number = 0;
-        for (const g of free) {
+        const goods = await getMallGoodsList(1);
+        if (!goods.length) throw new Error('商城列表暂不可用');
+        let bought = 0;
+        let uncertain = 0;
+        for (const good of goods.filter(canCollectGift)) {
+            if (day !== getSystemDateKey()) break;
+            const id = Number(good.goods_id);
+            if (submittedGifts.has(id)) continue;
+            submittedGifts.add(id);
             try {
-                await purchaseMallGoods(Number(g.goods_id || 0), 1);
-                bought += 1;
+                const reply = await purchaseMallGoods(id, 1);
+                if (reply.share_free || (toNum(reply.goods_id) && toNum(reply.goods_id) !== id)) {
+                    uncertain++;
+                    continue;
+                }
+                // 某些成功回执省略商品编号。至少应返回本次报价中的奖励或相同商品的限购进度。
+                const received = reply.reward_items || [];
+                const expected = good.reward_items || [];
+                const paidOut = received.length > 0 && (!expected.length || expected.every((reward: any) =>
+                    received.some((item: any) => String(item.id) === String(reward.id) && String(item.count) === String(reward.count))));
+                const advanced = toNum(reply.goods_id) === id && reply.purchase_limit
+                    && toNum(reply.purchase_limit.bought_count) > toNum(good.purchase_limit?.bought_count);
+                if (!paidOut && (received.length || !advanced)) {
+                    uncertain++;
+                    continue;
+                }
+                bought++;
             } catch {
-                // 单个失败跳过
+                uncertain++;
             }
         }
-        freeGiftDoneDateKey = getSystemDateKey();
-        if (bought > 0) {
-            freeGiftLastAt = Date.now();
-            log('商城', `自动购买免费礼包 x${bought}`, {
-                module: 'task',
-                event: FREE_GIFTS_DAILY_KEY,
-                result: 'ok',
-                count: bought,
-            });
-        } else {
-            log('商城', '本次未成功领取免费礼包', {
-                module: 'task',
-                event: FREE_GIFTS_DAILY_KEY,
-                result: 'none',
-            });
-        }
-        return bought;
-    } catch (e: any) {
-        log('商城', `领取免费礼包失败: ${e.message}`, {
-            module: 'task',
-            event: FREE_GIFTS_DAILY_KEY,
-            result: 'error',
+        if (bought) freeGiftLastAt = Date.now();
+        if (!uncertain) freeGiftDoneDateKey = day;
+        freeGiftResult = uncertain ? (bought ? 'partial' : 'error') : (bought || submittedGifts.size ? 'ok' : 'none');
+        freeGiftError = uncertain ? `${uncertain} 份礼包未确认，请到商城核对，今日不再自动提交` : '';
+        const message = bought ? `已领取免费礼包 ×${bought}` : uncertain ? '' : '今日暂无可领取免费礼包';
+        log('商城', [message, freeGiftError].filter(Boolean).join('，'), {
+            module: 'task', event: FREE_GIFTS_DAILY_KEY, result: freeGiftResult, count: bought,
         });
+        return bought;
+    } catch {
+        freeGiftResult = 'unavailable';
+        freeGiftError = '暂未读取到商城列表，稍后复查';
+        log('商城', freeGiftError, { module: 'task', event: FREE_GIFTS_DAILY_KEY, result: freeGiftResult });
         return 0;
+    } finally {
+        giftCheckRunning = false;
     }
 }
 
@@ -503,6 +527,9 @@ module.exports = {
     getFreeGiftDailyState: () => ({
         key: FREE_GIFTS_DAILY_KEY,
         doneToday: freeGiftDoneDateKey === getSystemDateKey(),
+        result: freeGiftCheckDate === getSystemDateKey() ? freeGiftResult : '',
+        lastError: freeGiftCheckDate === getSystemDateKey() ? freeGiftError : '',
+        nextCheckAt: !giftCheckRunning && freeGiftResult === 'unavailable' ? freeGiftLastCheckAt + BUY_COOLDOWN_MS : 0,
         lastCheckAt: freeGiftLastCheckAt,
         lastClaimAt: freeGiftLastAt,
     }),

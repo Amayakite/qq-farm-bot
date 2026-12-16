@@ -1,6 +1,23 @@
-export {};
+import type { ActivityWindow } from '../config/sell-conditions';
+import { withDirectoryDetails } from './activity-center/rules';
 
-type ActivityDetailTarget = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu';
+const { toTimeSec } = require('../utils/utils');
+
+const TRAVEL_PASS = {
+    id: '2026122501', groupId: '2026122500', name: '川蜀纪行',
+    beginTime: 1796954400, endTime: 1799510399,
+};
+
+// 独立页面按登记的 ID 识别。只有回包含专属业务字段时，才把新 ID 作为同玩法的复刻。
+// 时间单位为秒。仅有明确活动期的条目允许在时间表暂缺时补入口。
+const standalone = {
+    chuanshu: { ...TRAVEL_PASS, dataField: '' },
+    'friend-recall': { id: '2026111801', groupId: '2026111800', name: '故友重逢', dataField: 'friend_recall' },
+};
+
+type StandaloneKey = keyof typeof standalone;
+type DirectoryWindow = ActivityWindow & { gameplayKey?: StandaloneKey; instanceId?: string };
+type ActivityDetailTarget = StandaloneKey | 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu';
 
 interface ActivityGameplayContext {
     season?: any;
@@ -12,6 +29,7 @@ interface ActivityGameplayContext {
     charity?: any;
     weather?: any;
     yishuHuanfu?: any;
+    windows?: DirectoryWindow[];
 }
 
 interface ActivityGameplayAdapter {
@@ -28,6 +46,13 @@ interface ActivityGameplayBinding {
 }
 
 const GAMEPLAY_ADAPTERS: readonly ActivityGameplayAdapter[] = [
+    ...Object.entries(standalone).map(([key, entry]) => ({
+        gameplayKey: key, detailTarget: key as StandaloneKey, priority: 1,
+        activityIds: (context: ActivityGameplayContext) => [
+            entry.groupId, entry.id,
+            ...(context.windows || []).filter(row => row.gameplayKey === key).map(row => row.id),
+        ],
+    })),
     {
         gameplayKey: 'yishuhuanfu', detailTarget: 'yishuhuanfu', priority: 90,
         activityIds: context => ['2026111707', '2026111708', '2026111709', context.yishuHuanfu?.groupId, context.yishuHuanfu?.activityId],
@@ -137,7 +162,65 @@ const GAMEPLAY_ADAPTERS: readonly ActivityGameplayAdapter[] = [
 function normalizeActivityId(value: unknown): string {
     if (value == null) return '';
     const id = String(value).trim();
-    return /^\d+$/.test(id) && id !== '0' ? id : '';
+    return /^[1-9]\d*$/.test(id) ? id : '';
+}
+
+/** 只提取目录所需的公开元数据，不把名单、领取状态或奖励放进目录缓存。 */
+function directoryWindowsFromList(
+    windows: ReadonlyMap<string, ActivityWindow>,
+    activities: any[],
+    nowSec: number,
+): DirectoryWindow[] {
+    const rows = new Map<string, DirectoryWindow>(windows);
+    const entries = Object.entries(standalone);
+    for (const group of Array.isArray(activities) ? activities : []) {
+        const children = Array.isArray(group?.children) ? group.children : [];
+        for (const item of [group, ...children]) {
+            const header = item?.activity;
+            const id = normalizeActivityId(header?.activity_id);
+            if (!id) continue;
+            const match = entries.find(([, spec]) => id === spec.id || (spec.dataField && item[spec.dataField]));
+            if (!match) continue;
+            const [key, spec] = match;
+            const groupId = normalizeActivityId(header.group_id)
+                || (item !== group ? normalizeActivityId(group.activity?.activity_id) : '');
+            const parent = rows.get(groupId);
+            const current = rows.get(id);
+            const instanceId = id;
+            const gameplayKey = key as StandaloneKey;
+            const name = current?.name || String(header.name || '').trim() || parent?.name || spec.name;
+            rows.set(id, {
+                id, name, gameplayKey, instanceId,
+                beginTime: toTimeSec(header.begin_time) || current?.beginTime || parent?.beginTime || toTimeSec(group.activity?.begin_time) || 0,
+                endTime: toTimeSec(header.end_time) || current?.endTime || parent?.endTime || toTimeSec(group.activity?.end_time) || 0,
+            });
+            // 活动组仅用作壳。多子活动共用的组不得被某一个子玩法占用。
+            if (parent && id !== groupId && (groupId === spec.groupId || (children.length === 1 && !parent.instanceId))) {
+                rows.set(groupId, { ...parent, name, gameplayKey, instanceId });
+            }
+        }
+    }
+    for (const [key, spec] of entries) {
+        const existing = rows.get(spec.id);
+        const parent = rows.get(spec.groupId);
+        if (existing) {
+            const binding = { instanceId: spec.id, gameplayKey: key as StandaloneKey };
+            rows.set(spec.id, {
+                ...binding, id: spec.id, name: existing.name || parent?.name || spec.name,
+                beginTime: existing.beginTime || parent?.beginTime || 0,
+                endTime: existing.endTime || parent?.endTime || 0,
+            });
+            if (parent && !parent.instanceId) rows.set(spec.groupId, { ...parent, ...binding });
+        }
+        if (parent && !existing && !parent.gameplayKey) {
+            rows.set(spec.groupId, { ...parent, name: parent.name || spec.name, gameplayKey: key as StandaloneKey });
+        }
+        if (!existing && !parent && 'beginTime' in spec && nowSec >= spec.beginTime && nowSec < spec.endTime && windows.size > 0) {
+            const { id, name, beginTime, endTime } = spec;
+            rows.set(id, { id, name, beginTime, endTime, instanceId: id, gameplayKey: key as StandaloneKey });
+        }
+    }
+    return withDirectoryDetails([...rows.values()], activities);
 }
 
 function buildActivityGameplayBindings(context: ActivityGameplayContext): ReadonlyMap<string, readonly ActivityGameplayBinding[]> {
@@ -181,6 +264,8 @@ function resolveActivityGameplays(
 }
 
 module.exports = {
+    TRAVEL_PASS,
+    directoryWindowsFromList,
     buildActivityGameplayBindings,
     resolveActivityGameplays,
 };

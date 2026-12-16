@@ -1,9 +1,10 @@
+import type { ActivityGameplayKey, ActivityTabKey } from '@/components/activity/gameplays'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import api from '@/api'
+import { activityPages, isActivityTab, resolveActivityKey } from '@/components/activity/gameplays'
 
-export type ActivityTabKey = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu'
-export type ActivityGameplayKey = 'stellar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu'
+export type { ActivityGameplayKey, ActivityTabKey }
 export type ActivityVariant = 'blue' | 'violet' | 'gold' | 'green'
 export type ActivityRecord = Record<string, unknown>
 
@@ -16,6 +17,9 @@ export interface ActivityDirectoryItemDto {
   startTime: number | null
   endTime: number | null
   instanceId?: string | null
+  type?: string
+  rules?: ActivityRulesDto
+  rulesSource?: 'activity' | 'group' | 'child'
   gameplayKey: ActivityGameplayKey | null
   gameplayTargets: ActivityTabKey[]
   detailTarget: ActivityTabKey | null
@@ -895,49 +899,35 @@ function normalizeSolarTerms(value: unknown): SolarTermsDto | null {
 export function normalizeActivityDirectory(value: unknown): ActivityDirectoryItemDto[] {
   return records(value).map((entry) => {
     const detailTarget = text(entry.detailTarget, entry.detail_target)
-    const normalizedDetailTarget = ['travel', 'constellation', 'shop', 'solar', 'qixi', 'qingmei', 'charity', 'weather', 'pet', 'wish', 'happy', 'milk', 'muge', 'yishuhuanfu'].includes(detailTarget)
-      ? detailTarget as ActivityTabKey
-      : null
-    const gameplayKey = text(entry.gameplayKey, entry.gameplay_key)
+    const normalizedDetailTarget = isActivityTab(detailTarget) ? detailTarget : null
+    const gameplayKey = 'gameplayKey' in entry || 'gameplay_key' in entry
+      ? text(entry.gameplayKey, entry.gameplay_key)
+      : undefined
     const rawGameplayTargets = first(entry.gameplayTargets, entry.gameplay_targets)
     const gameplayTargets = Array.isArray(rawGameplayTargets)
-      ? rawGameplayTargets.map(value => text(value)).filter((value): value is ActivityTabKey => ['travel', 'constellation', 'shop', 'solar', 'qixi', 'qingmei', 'charity', 'weather', 'pet', 'wish', 'happy', 'milk', 'muge', 'yishuhuanfu'].includes(value))
+      ? rawGameplayTargets.map(value => text(value)).filter(isActivityTab)
       : []
     const id = text(entry.id, entry.activityId, entry.activity_id)
     const rawActivityIds = first(entry.activityIds, entry.activity_ids)
-    const activityIds = Array.isArray(rawActivityIds)
-      ? rawActivityIds.map(value => text(value)).filter(Boolean)
-      : []
+    const activityIds = Array.isArray(rawActivityIds) ? rawActivityIds.map(value => text(value)).filter(Boolean) : []
+    if (id && !activityIds.length)
+      activityIds.push(id)
+    const name = text(entry.name, entry.title)
+    const type = text(entry.type, entry.typeCode, entry.type_code)
+    const rules = normalizeRules(entry.rules)
+    const source = text(entry.rulesSource, entry.rules_source)
+    const rulesSource: ActivityDirectoryItemDto['rulesSource'] = source === 'group' || source === 'child' ? source : 'activity'
     return {
       id,
-      activityIds: activityIds.length > 0 ? activityIds : [id].filter(Boolean),
-      name: text(entry.name, entry.title),
-      startTime: toMilliseconds(first(entry.startTime, entry.start_time, entry.beginTime, entry.begin_time)),
-      endTime: toMilliseconds(first(entry.endTime, entry.end_time)),
+      activityIds,
+      name,
+      type: /^[1-9]\d{0,18}$/.test(type) ? type : undefined,
+      rules: rules.paragraphs.length ? { title: rules.title.slice(0, 40), paragraphs: rules.paragraphs.slice(0, 8).map(line => line.slice(0, 200)) } : undefined,
+      rulesSource: rules.paragraphs.length ? rulesSource : undefined,
+      startTime: toMilliseconds(first(entry.startTime, entry.start_time, entry.beginTime, entry.begin_time)) || null,
+      endTime: toMilliseconds(first(entry.endTime, entry.end_time)) || null,
       instanceId: text(entry.instanceId, entry.instance_id) || null,
-      gameplayKey: gameplayKey === 'muge' || normalizedDetailTarget === 'muge'
-        ? 'muge' as const
-        : gameplayKey === 'milk' || normalizedDetailTarget === 'milk'
-          ? 'milk' as const
-          : gameplayKey === 'wish' || normalizedDetailTarget === 'wish'
-            ? 'wish' as const
-            : gameplayKey === 'happy' || normalizedDetailTarget === 'happy'
-              ? 'happy' as const
-              : gameplayKey === 'pet' || normalizedDetailTarget === 'pet'
-                ? 'pet' as const
-                : gameplayKey === 'weather' || normalizedDetailTarget === 'weather'
-                  ? 'weather' as const
-                  : gameplayKey === 'yishuhuanfu' || normalizedDetailTarget === 'yishuhuanfu'
-                    ? 'yishuhuanfu' as const
-                    : gameplayKey === 'charity' || normalizedDetailTarget === 'charity'
-                    ? 'charity' as const
-                    : gameplayKey === 'qingmei' || normalizedDetailTarget === 'qingmei'
-                      ? 'qingmei' as const
-                      : gameplayKey === 'qixi' || normalizedDetailTarget === 'qixi'
-                        ? 'qixi' as const
-                        : gameplayKey === 'stellar' || normalizedDetailTarget
-                          ? 'stellar' as const
-                          : null,
+      gameplayKey: resolveActivityKey(gameplayKey, normalizedDetailTarget, activityIds),
       gameplayTargets: gameplayTargets.length > 0 ? gameplayTargets : normalizedDetailTarget ? [normalizedDetailTarget] : [],
       detailTarget: normalizedDetailTarget,
     }
@@ -1693,8 +1683,9 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
   const loadedAccountId = ref('')
   const serverClockOffset = ref(0)
   const requestVersion = ref(0)
-  const pendingLoads = new Map<string, Promise<boolean>>()
-  const pendingActions = ref<Record<ActivityMutationKey, boolean>>({
+  let activeAccountId = ''
+  let pendingLoad: { version: number, request: Promise<boolean> } | null = null
+  const emptyPending: Record<ActivityMutationKey, boolean> = {
     claimPass: false,
     lightConstellation: false,
     claimSolar: false,
@@ -1714,7 +1705,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     scanWeatherFriends: false,
     collectWeatherBottle: false,
     summonWeatherRain: false,
-  })
+  }
+  const pendingActions = ref({ ...emptyPending })
 
   const weatherFriends = ref<WeatherFriendDto[]>([])
   const weatherFriendsLoading = ref(false)
@@ -1749,6 +1741,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
   }
 
   function reset() {
+    activeAccountId = ''
+    pendingLoad = null
     requestVersion.value += 1
     snapshot.value = normalizeActivitySnapshot({})
     loading.value = false
@@ -1758,7 +1752,14 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     loadedAccountId.value = ''
     serverClockOffset.value = 0
     clearWeatherFriends()
-    pendingActions.value = { claimPass: false, lightConstellation: false, claimSolar: false, exchange: false, claimQixiBridge: false, giftQixiSachet: false, claimQingMeiSeed: false, startQingMeiBrew: false, continueQingMeiBrew: false, settleQingMeiBrew: false, claimCharitySeeds: false, donateCharityLove: false, claimCharityDailyGift: false, claimCharityProgress: false, lightWeatherResearch: false, buyWeatherBottle: false, scanWeatherFriends: false, collectWeatherBottle: false, summonWeatherRain: false }
+    pendingActions.value = { ...emptyPending }
+  }
+
+  function selectAccount(id: string) {
+    if (activeAccountId !== id) {
+      reset()
+      activeAccountId = id
+    }
   }
 
   function clearActionMessages() {
@@ -1768,15 +1769,18 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
 
   function isCurrent(version: number, accountId: string) {
     const storedAccountId = typeof localStorage === 'undefined' ? accountId : String(localStorage.getItem('current_account_id') || '')
-    return requestVersion.value === version && storedAccountId === accountId
+    return requestVersion.value === version && activeAccountId === accountId && storedAccountId === accountId
   }
 
   function applySnapshot(value: unknown, clientStartedAt = Date.now()) {
     const normalized = normalizeActivitySnapshot(value)
+    const previousTime = snapshot.value.serverTime
     snapshot.value = normalized
+    if (normalized.serverTime && normalized.serverTime === previousTime)
+      return
     const serverTime = [normalized.serverTime, normalized.season?.serverTime, normalized.shop?.serverTime, normalized.solarTerms?.serverTime, normalized.constellation?.serverTime, normalized.qixi?.serverTime, normalized.charity?.serverTime, normalized.weather?.serverTime]
       .find(value => value !== null && value !== undefined)
-    if (serverTime !== undefined && serverTime !== null)
+    if (serverTime !== undefined && serverTime !== null && serverTime > 0)
       serverClockOffset.value = serverTime - Math.round((clientStartedAt + Date.now()) / 2)
   }
 
@@ -1790,49 +1794,24 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
 
   async function loadDetails(accountId: string, gameplayKey: ActivityGameplayKey) {
     const requestedAccountId = String(accountId || '').trim()
-    if (!requestedAccountId)
+    const detail = activityPages[gameplayKey]?.detail
+    if (!requestedAccountId || !detail)
       return false
+    selectAccount(requestedAccountId)
     const version = ++requestVersion.value
     const clientStartedAt = Date.now()
     loading.value = true
     error.value = ''
     try {
-      let detail: unknown
-      let detailKey: 'season' | 'qixi' | 'qingMei' | 'charity' | 'weather' | null = null
-      if (gameplayKey === 'qixi') {
-        const response = await api.get('/api/activity-center/qixi', { headers: { 'x-account-id': requestedAccountId }, skipErrorToast: true } as any)
-        detail = responsePayload(response.data)
-        detailKey = 'qixi'
-      }
-      else if (gameplayKey === 'qingmei') {
-        const response = await api.get('/api/activity-center/qingmei', { headers: { 'x-account-id': requestedAccountId }, skipErrorToast: true } as any)
-        detail = responsePayload(response.data)
-        detailKey = 'qingMei'
-      }
-      else if (gameplayKey === 'charity') {
-        const response = await api.get('/api/activity-center/charity-red-flower', { headers: { 'x-account-id': requestedAccountId }, skipErrorToast: true } as any)
-        detail = responsePayload(response.data)
-        detailKey = 'charity'
-      }
-      else if (gameplayKey === 'weather') {
-        const response = await api.get('/api/activity-center/weather', { headers: { 'x-account-id': requestedAccountId }, skipErrorToast: true } as any)
-        detail = responsePayload(response.data)
-        detailKey = 'weather'
-      }
-      else {
-        const response = await api.get('/api/activity-center/stellar', { headers: { 'x-account-id': requestedAccountId }, skipErrorToast: true } as any)
-        detail = responsePayload(response.data)
-      }
+      const response = await api.get(`/api/activity-center/${detail.path}`, {
+        headers: { 'x-account-id': requestedAccountId },
+        skipErrorToast: true,
+      } as any)
+      const value = responsePayload(response.data)
       if (!isCurrent(version, requestedAccountId))
         return false
-      if (detailKey) {
-        const current = record(snapshot.value)
-        applySnapshot({ ...current, [detailKey]: detail }, clientStartedAt)
-      }
-      else {
-        const current = record(snapshot.value)
-        applySnapshot({ ...current, ...record(detail), activities: snapshot.value.activities }, clientStartedAt)
-      }
+      const update = detail.field ? { [detail.field]: value } : record(value)
+      applySnapshot({ ...snapshot.value, ...update, activities: snapshot.value.activities }, clientStartedAt)
       return true
     }
     catch (detailError) {
@@ -1847,7 +1826,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
   }
 
   async function performLoad(requestedAccountId: string, force: boolean) {
-    if (!force && loadedAccountId.value === requestedAccountId)
+    if (!force && !error.value && loadedAccountId.value === requestedAccountId)
       return true
 
     const version = ++requestVersion.value
@@ -1856,12 +1835,6 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     error.value = ''
     actionError.value = ''
     notice.value = ''
-    if (loadedAccountId.value !== requestedAccountId) {
-      snapshot.value = normalizeActivitySnapshot({})
-      loadedAccountId.value = ''
-      serverClockOffset.value = 0
-      clearWeatherFriends()
-    }
 
     try {
       const value = await fetchSnapshot(requestedAccountId)
@@ -1891,25 +1864,27 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
       error.value = '请先选择账号'
       return Promise.resolve(false)
     }
-    const pending = pendingLoads.get(requestedAccountId)
-    if (pending)
-      return pending
+    selectAccount(requestedAccountId)
+    // A → B → A 时必须丢弃第一轮 A 的请求，避免复用已失效的 Promise 后留空。
+    if (pendingLoad?.version === requestVersion.value)
+      return pendingLoad.request
 
     const request = performLoad(requestedAccountId, force)
-    pendingLoads.set(requestedAccountId, request)
+    pendingLoad = { request, version: requestVersion.value }
     void request.finally(() => {
-      if (pendingLoads.get(requestedAccountId) === request)
-        pendingLoads.delete(requestedAccountId)
+      if (pendingLoad?.request === request)
+        pendingLoad = null
     })
     return request
   }
 
   async function mutate(key: ActivityMutationKey, path: string, accountId: string, payload: ActivityRecord = {}, options: { silentSuccess?: boolean, timeoutMs?: number } = {}) {
     const requestedAccountId = String(accountId || '').trim()
-    if (!requestedAccountId || pendingActions.value[key])
+    const pending = pendingActions.value
+    if (!requestedAccountId || pending[key] || activeAccountId !== requestedAccountId)
       return false
     const version = requestVersion.value
-    pendingActions.value[key] = true
+    pending[key] = true
     actionError.value = ''
     notice.value = ''
     try {
@@ -1956,7 +1931,11 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
         }
       }
       else {
-        await load(requestedAccountId, true)
+        const reload = load(requestedAccountId, true)
+        const reloadVersion = requestVersion.value
+        await reload
+        if (!isCurrent(reloadVersion, requestedAccountId))
+          return false
       }
       if (key === 'claimCharityProgress') {
         const claimedTarget = text(resultRecord.target)
@@ -1985,7 +1964,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
       return false
     }
     finally {
-      pendingActions.value[key] = false
+      pending[key] = false
     }
   }
 
@@ -2058,6 +2037,7 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     if (!requestedAccountId)
       return false
     const version = requestVersion.value
+    const owner = pendingActions.value
     weatherFriendsLoading.value = true
     try {
       const response = await api.get('/api/activity-center/weather/friends', {
@@ -2076,7 +2056,8 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
       return false
     }
     finally {
-      weatherFriendsLoading.value = false
+      if (pendingActions.value === owner)
+        weatherFriendsLoading.value = false
     }
   }
 
@@ -2103,10 +2084,11 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
     const gid = String(friendGid || '').trim()
     if (!requestedAccountId || !gid || Number(gid) <= 0)
       return false
-    if (pendingActions.value.scanWeatherFriends)
+    const pending = pendingActions.value
+    if (pending.scanWeatherFriends || activeAccountId !== requestedAccountId)
       return false
     const version = requestVersion.value
-    pendingActions.value.scanWeatherFriends = true
+    pending.scanWeatherFriends = true
     weatherFriendInspectingGid.value = gid
     actionError.value = ''
     notice.value = ''
@@ -2133,9 +2115,9 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
       return false
     }
     finally {
-      if (weatherFriendInspectingGid.value === gid)
+      if (pending === pendingActions.value && weatherFriendInspectingGid.value === gid)
         weatherFriendInspectingGid.value = ''
-      pendingActions.value.scanWeatherFriends = false
+      pending.scanWeatherFriends = false
     }
   }
 

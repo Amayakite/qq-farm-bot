@@ -5,10 +5,10 @@ const FONT_WEIGHTS = { light: 300, normal: 400, medium: 500, semibold: 600, bold
 export default defineConfig({
   theme: {
     fontFamily: {
-      sans: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      sans: 'var(--ui-font)',
       serif: 'Georgia, "Times New Roman", serif',
       mono: '"Cascadia Mono", "SFMono-Regular", Consolas, monospace',
-      display: '"Microsoft YaHei", "PingFang SC", ui-sans-serif, system-ui, sans-serif',
+      display: 'var(--ui-font)',
     },
   },
   // 字重类走 style.css 的 --fw-* 令牌，深色主题统一减 40。
@@ -52,6 +52,9 @@ export default defineConfig({
       // 行内图标与文字视觉中心对齐；在 flex 容器里该属性不生效，不影响已有布局。
       extraProperties: { 'vertical-align': '-0.125em' },
       collections: {
+        'farm': {
+          barn: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10 5 5l7-3 7 3 3 5M4 9v12h16V9M8 21v-9h8v9M8 12l8 9m0-9-8 9M10 7h4"/></svg>',
+        },
         'carbon': () => import('@iconify-json/carbon/icons.json').then(i => i.default),
         'fas': () => import('@iconify-json/fa-solid/icons.json').then(i => i.default),
         'svg-spinners': () => import('@iconify-json/svg-spinners/icons.json').then(i => i.default),

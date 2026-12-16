@@ -29,6 +29,8 @@ const generatedId = useId()
 const inputProps = computed(() => ({
   id: props.id || (props.label ? generatedId : undefined),
   autocomplete: props.autocomplete,
+  autocapitalize: props.autocomplete === 'username' ? 'none' : undefined,
+  spellcheck: props.autocomplete === 'username' ? false : undefined,
   required: props.required,
 }))
 

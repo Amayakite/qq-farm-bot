@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ReleasesSummary, RollbackReleaseItem } from '@/components/settings/ReleaseRollbackPanel.vue'
+import type { Account } from '@/stores/account'
 import type { PushChannelChange } from '@/stores/setting'
 import { NButton } from 'naive-ui/es/button'
 import { NTab } from 'naive-ui/es/tabs'
@@ -8,7 +9,6 @@ import { storeToRefs } from 'pinia'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api, { getApiErrorMessage } from '@/api'
-import AccountModal from '@/components/AccountModal.vue'
 import ConfirmModal from '@/components/ConfirmModal.vue'
 import PageTabs from '@/components/PageTabs.vue'
 import AutomationSettingsForm from '@/components/settings/AutomationSettingsForm.vue'
@@ -16,12 +16,14 @@ import BagSeedPriorityItem from '@/components/settings/BagSeedPriorityItem.vue'
 import PushChannelsManager from '@/components/settings/PushChannelsManager.vue'
 import ReleaseRollbackPanel from '@/components/settings/ReleaseRollbackPanel.vue'
 import GiftCodeRedeemCard from '@/components/settings/GiftCodeRedeemCard.vue'
+import AccountAvatar from '@/components/ui/AccountAvatar.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
+import { useAccountDialogs } from '@/composables/useAccountDialogs'
 import { useUnsavedEditGuard } from '@/composables/useUnsavedEditGuard'
-import { getPlatformClass, getPlatformLabel, hostingEnabled, hostingLabel, useAccountStore } from '@/stores/account'
+import { getPlatformLabel, hostingEnabled, hostingLabel, useAccountStore } from '@/stores/account'
 import { useAppUpdateStore } from '@/stores/app-update'
 import { getPushChannelLabel, normalizeOfflineConfig, useSettingStore } from '@/stores/setting'
 import { useStatusStore } from '@/stores/status'
@@ -123,33 +125,18 @@ const analyticsSortByMap: Record<string, string> = {
 }
 const automationSaving = ref(false)
 
-const showModal = ref(false)
+const { editAccount, editRemark } = useAccountDialogs()
 const showDeleteConfirm = ref(false)
 const deleteLoading = ref(false)
-const editingAccount = ref<any>(null)
 const accountToDelete = ref<any>(null)
 const showClearStoppedConfirm = ref(false)
 const clearStoppedLoading = ref(false)
-const accountAvatarErrors = ref<Set<string>>(new Set())
+const toggling = ref(new Set<string>())
 
-function getAccountAvatar(account: any) {
-  const accountId = String(account?.id || '')
-  const liveAccountId = String(runtimeStatus.value?.accountId || '')
-  const liveAvatar = accountId && accountId === liveAccountId
-    ? String(runtimeStatus.value?.status?.avatarUrl || '').trim()
-    : ''
-  return liveAvatar || String(account?.avatar || '').trim()
-}
-
-function canShowAccountAvatar(account: any) {
-  const accountId = String(account?.id || '')
-  return !!getAccountAvatar(account) && !accountAvatarErrors.value.has(accountId)
-}
-
-function handleAccountAvatarError(account: any) {
-  const accountId = String(account?.id || '')
-  if (accountId)
-    accountAvatarErrors.value.add(accountId)
+function needsLogin(account: Account) {
+  const live = runtimeStatus.value
+  const hosting = (String(live?.accountId) === String(account.id) && live?.hosting) || account.hosting
+  return !!hosting?.needsCode || hosting?.phase === 'relogin_required'
 }
 
 const stoppedAccounts = computed(() => accounts.value.filter(acc => !hostingEnabled(acc)))
@@ -169,19 +156,9 @@ onMounted(async () => {
   await Promise.all([loadDevicePresets(), ...(isOwner.value ? [loadSystemConfig(), loadUpdateStatus()] : [])])
 })
 
-function openSettings(account: any) {
-  accountStore.selectAccount(account.id)
-  router.push('/settings')
-}
-
-function openAddModal() {
-  editingAccount.value = null
-  showModal.value = true
-}
-
-function openEditModal(account: any) {
-  editingAccount.value = { ...account }
-  showModal.value = true
+function openSettings(account: Account) {
+  accountStore.selectAccount(String(account.id))
+  router.push(inRanch.value ? '/ranch/strategy' : '/settings?tab=strategy')
 }
 
 async function handleDelete(account: any) {
@@ -203,23 +180,28 @@ async function confirmDelete() {
   }
 }
 
-async function toggleAccount(account: any) {
-  if (hostingEnabled(account)) {
-    await accountStore.stopAccount(account.id)
-  }
-  else {
-    await accountStore.startAccount(account.id)
-  }
-}
-
-function handleSaved() {
-  accountStore.fetchAccounts()
-}
-
-function selectAccount(account: any) {
-  if (!account || !account.id)
+async function toggleAccount(account: Account) {
+  const id = String(account.id)
+  const selected = currentAccountId.value
+  if (toggling.value.has(id))
     return
-  accountStore.selectAccount(String(account.id))
+  if (!hostingEnabled(account) && needsLogin(account))
+    return editAccount(account)
+  toggling.value.add(id)
+  try {
+    if (hostingEnabled(account))
+      await accountStore.stopAccount(id)
+    else
+      await accountStore.startAccount(id)
+  }
+  catch (error: any) {
+    // 其余请求错误已由 API 统一提示。
+    if (error?.response?.data?.errorType === 'relogin_required' && currentAccountId.value === selected && accounts.value.some(acc => String(acc.id) === id))
+      editAccount(account)
+  }
+  finally {
+    toggling.value.delete(id)
+  }
 }
 
 function openClearStoppedConfirm() {
@@ -266,6 +248,7 @@ interface SeedOptionItem {
 }
 
 const seedOptions = ref<SeedOptionItem[]>([])
+const seedOptionsUnavailable = ref(false)
 const seedOptionsRevision = ref(0)
 const strategySaving = ref(false)
 let strategyLoadRevision = 0
@@ -446,17 +429,23 @@ function isAccountConnected(accountId: string) {
     && runtimeStatus.value?.connection?.connected === true
 }
 
-async function fetchSeedOptions(accountId: string) {
+// 种子和排行只是策略页的辅助数据，空对象或异常条目不应影响已加载的账号配置。
+function seedRows<T extends { seedId: number }>(value: unknown): T[] {
+  return Array.isArray(value) ? value.filter(item => item && Number(item.seedId) > 0) : []
+}
+
+async function fetchSeedOptions(accountId: string, retry = false) {
   if (
     !accountId
     || !isAccountConnected(accountId)
     || seedOptionsRequestAccountId === accountId
-    || seedOptionsLoadedAccountId === accountId
+    || (!retry && seedOptionsLoadedAccountId === accountId)
   ) {
     return
   }
   const requestRevision = ++seedOptionsRequestRevision
   seedOptionsRequestAccountId = accountId
+  seedOptionsUnavailable.value = false
   try {
     const { data } = await api.get('/api/seeds', {
       headers: { 'x-account-id': accountId },
@@ -464,14 +453,16 @@ async function fetchSeedOptions(accountId: string) {
     } as any)
     if (requestRevision !== seedOptionsRequestRevision || accountId !== currentAccountId.value)
       return
-    seedOptions.value = data?.ok ? (data.data || []) : []
+    seedOptionsUnavailable.value = !data?.ok || !Array.isArray(data.data)
+    if (!seedOptionsUnavailable.value)
+      seedOptions.value = seedRows<SeedOptionItem>(data.data)
     seedOptionsRevision.value++
     if (accountId === currentAccountId.value)
       seedOptionsLoadedAccountId = accountId
   }
   catch {
     if (requestRevision === seedOptionsRequestRevision && accountId === currentAccountId.value) {
-      seedOptions.value = []
+      seedOptionsUnavailable.value = true
       seedOptionsRevision.value++
       seedOptionsLoadedAccountId = accountId
     }
@@ -503,8 +494,8 @@ async function fetchBagSeeds(accountId = currentAccountId.value) {
     } as any)
     if (requestRevision !== bagSeedsRequestRevision || accountId !== currentAccountId.value)
       return
-    if (res.data.ok) {
-      bagSeeds.value = (res.data.data || []).filter((seed: BagSeedItem) => seed.plantSize >= 1)
+    if (res.data?.ok && Array.isArray(res.data.data)) {
+      bagSeeds.value = seedRows<BagSeedItem>(res.data.data).filter(seed => seed.plantSize >= 1)
     }
     else {
       bagSeeds.value = []
@@ -571,7 +562,7 @@ async function sortBagSeedsByFallbackStrategy(strategy: string, accountId = curr
         if (requestRevision !== bagSortRequestRevision || accountId !== currentAccountId.value || localStrategySettings.value.bagSeedFallbackStrategy !== strategyAtRequest)
           return
         const rankMap = new Map<number, number>()
-        const rankings: any[] = data?.ok ? (data.data || []) : []
+        const rankings = seedRows(data?.ok ? data.data : null)
         rankings.forEach((item, index) => rankMap.set(Number(item.seedId), index))
         ordered.sort((a, b) => {
           const aRank = rankMap.get(a.seedId) ?? Number.MAX_SAFE_INTEGER
@@ -735,7 +726,7 @@ watch(() => [
     }
   }
   if (currentSeeds.length === 0) {
-    strategyPreviewLabel.value = null
+    strategyPreviewLabel.value = '暂无可用种子'
     return
   }
   const available = currentSeeds.filter(seed => !seed.locked && !seed.soldOut)
@@ -759,7 +750,7 @@ watch(() => [
     })
     if (requestRevision !== previewRequestRevision || accountId !== currentAccountId.value)
       return
-    const rankings: any[] = data?.ok ? (data.data || []) : []
+    const rankings = seedRows(data?.ok ? data.data : null)
     const availableIds = new Set(available.map(seed => seed.seedId))
     const match = rankings.find(item => availableIds.has(Number(item.seedId)))
     const seed = match ? available.find(item => item.seedId === Number(match.seedId)) : undefined
@@ -767,7 +758,7 @@ watch(() => [
   }
   catch {
     if (requestRevision === previewRequestRevision && accountId === currentAccountId.value)
-      strategyPreviewLabel.value = null
+      strategyPreviewLabel.value = '暂时无法预览'
   }
 }, { immediate: true })
 
@@ -855,6 +846,7 @@ watch(currentAccountId, (accountId) => {
   bagSeeds.value = []
   bagSeedsError.value = null
   seedOptions.value = []
+  seedOptionsUnavailable.value = false
   seedOptionsRequestAccountId = ''
   seedOptionsLoadedAccountId = ''
   bagSeedsRequestAccountId = ''
@@ -1454,8 +1446,7 @@ const isOfflineDirty = computed(() =>
 )
 const isPasswordFormDirty = computed(() => Boolean(passwordForm.value.old || passwordForm.value.new || passwordForm.value.confirm))
 const hasUnsavedSettings = computed(() =>
-  showModal.value
-  || (Boolean(savedStrategySnapshot.value) && JSON.stringify(localStrategySettings.value) !== savedStrategySnapshot.value)
+  (Boolean(savedStrategySnapshot.value) && JSON.stringify(localStrategySettings.value) !== savedStrategySnapshot.value)
   || (Boolean(savedAutomationSnapshot.value) && JSON.stringify(localAutomationSettings.value) !== savedAutomationSnapshot.value)
   || isSystemConfigDirty.value
   || isLoginSettingsDirty.value
@@ -1720,7 +1711,7 @@ onBeforeUnmount(() => {
       <PageTabs :value="activeTab" @update:value="setActiveTab">
         <NTab v-for="tab in visibleTabs" :key="tab.key" :name="tab.key">
           <span class="inline-flex items-center gap-2">
-            <span :class="tab.icon" />
+            <span class="settings-tab-icon" :class="tab.icon" aria-hidden="true" />
             {{ tab.label }}
           </span>
         </NTab>
@@ -1729,156 +1720,76 @@ onBeforeUnmount(() => {
       <div class="settings-body">
         <!-- 账号管理 -->
         <div v-if="activeTab === 'account'" class="space-y-4">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <h3 class="text-lg text-gray-900 font-bold dark:text-gray-100">
-              账号管理
-            </h3>
-            <div class="flex flex-wrap gap-2">
-              <BaseButton
-                variant="secondary"
-                size="sm"
-                :disabled="stoppedAccountsCount === 0"
-                @click="openClearStoppedConfirm"
-              >
-                <span class="i-carbon-trash-can mr-2" />
-                <span class="hidden sm:inline">一键清理</span>
-                <span class="sm:hidden">清理</span>
-                ({{ stoppedAccountsCount }})
-              </BaseButton>
-              <BaseButton
-                variant="primary"
-                size="sm"
-                @click="openAddModal"
-              >
-                <span class="i-carbon-add mr-2" />
-                添加账号
-              </BaseButton>
-            </div>
-          </div>
-
-          <div v-if="accountsLoading && accounts.length === 0" class="py-8 text-center text-gray-500">
-            <span class="i-carbon-circle-dash mb-2 inline-block animate-spin text-2xl" />
-            <div>加载中...</div>
-          </div>
-
-          <div v-else-if="accounts.length === 0" class="farm-card rounded-2xl bg-white py-12 text-center shadow-md dark:bg-gray-800">
-            <div class="i-carbon-user-avatar mb-4 inline-block text-4xl text-gray-400" />
-            <p class="mb-4 text-gray-500">
-              暂无账号
-            </p>
-            <BaseButton
-              variant="text"
-              size="sm"
-              @click="openAddModal"
-            >
-              立即添加
+          <div class="section-heading account-heading">
+            <h2>游戏账号<span v-if="accounts.length"> · {{ accounts.length }}</span></h2>
+            <BaseButton variant="primary" @click="editAccount()">
+              <template #icon><span class="i-carbon-add" /></template>
+              添加账号
             </BaseButton>
           </div>
 
-          <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-3 sm:grid-cols-2 xl:grid-cols-4">
-            <div
-              v-for="acc in accounts"
-              :key="acc.id"
-              class="cursor-pointer border cartoon-card rounded-2xl bg-white p-3 shadow-md transition-all duration-200 dark:bg-gray-800 sm:p-4"
-              :class="String(currentAccountId) === String(acc.id)
-                ? 'ring-2'
-                : 'border-transparent'"
-              :style="String(currentAccountId) === String(acc.id)
-                ? { borderColor: 'var(--theme-primary)', backgroundColor: 'rgba(var(--theme-primary-rgb, 59, 130, 246), 0.1)' }
-                : {}"
-              @click="selectAccount(acc)"
-            >
-              <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                <div class="min-w-0 flex flex-1 items-center gap-3">
-                  <div class="h-10 w-10 flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-gray-100 sm:h-12 sm:w-12 dark:bg-gray-700">
-                    <img
-                      v-if="canShowAccountAvatar(acc)"
-                      :src="getAccountAvatar(acc)"
-                      class="h-full w-full object-cover"
-                      @error="handleAccountAvatarError(acc)"
-                    >
-                    <span v-else class="i-carbon-user text-xl text-gray-400 sm:text-2xl" />
-                  </div>
-                  <div class="min-w-0 flex-1">
-                    <h4 class="truncate text-base font-bold sm:text-lg">
-                      {{ acc.name || acc.nick || acc.id }}
-                    </h4>
-                    <div class="mt-0.5 flex flex-wrap items-center gap-1.5">
-                      <span
-                        v-if="acc.platform"
-                        class="rounded px-1.5 py-0.5 text-[10px] leading-tight font-medium"
-                        :class="getPlatformClass(acc.platform)"
-                      >
-                        {{ getPlatformLabel(acc.platform) }}
-                      </span>
-                      <span class="truncate text-xs text-gray-500 sm:text-sm">
-                        {{ acc.uin || '未绑定' }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <div class="flex items-center justify-end gap-2 sm:flex-col sm:items-end">
-                  <span class="flex items-center gap-1 text-xs text-gray-500 sm:hidden">
-                    <div class="h-2 w-2 rounded-full" :class="acc.running ? 'bg-green-500' : 'bg-gray-300'" />
-                    {{ acc.hosting ? hostingLabel(acc.hosting.phase) : acc.running ? '运行中' : '已停止' }}
-                  </span>
-                  <BaseButton
-                    variant="secondary"
-                    size="sm"
-                    class="border rounded-full shadow-sm transition-all duration-500 ease-in-out sm:w-20 active:scale-95"
-                    :class="hostingEnabled(acc) ? 'border-red-200 bg-red-50 text-red-600 hover:bg-red-100 focus:ring-red-500 active:border-red-300 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400 dark:hover:bg-red-900/30 dark:focus:ring-red-500 dark:active:border-red-700' : 'border-green-200 bg-green-50 text-green-600 hover:bg-green-100 focus:ring-green-500 active:border-green-300 dark:border-green-800 dark:bg-green-900/20 dark:text-green-400 dark:hover:bg-green-900/30 dark:focus:ring-green-500 dark:active:border-green-700'"
-                    @click="toggleAccount(acc)"
-                  >
-                    <span class="mr-1" :class="hostingEnabled(acc) ? 'i-carbon-stop-filled' : 'i-carbon-play-filled'" />
-                    {{ hostingEnabled(acc) ? '停止' : '启动' }}
-                  </BaseButton>
-                </div>
-              </div>
-
-              <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-3 sm:mt-4 dark:border-gray-700 sm:pt-4">
-                <div class="hidden items-center gap-2 text-sm text-gray-500 sm:flex">
-                  <span class="flex items-center gap-1">
-                    <div class="h-2 w-2 rounded-full" :class="acc.running ? 'bg-green-500' : 'bg-gray-300'" />
-                    {{ acc.hosting ? hostingLabel(acc.hosting.phase) : acc.running ? '运行中' : '已停止' }}
-                  </span>
-                </div>
-
-                <div class="flex flex-1 justify-end gap-1 sm:flex-initial sm:gap-2">
-                  <BaseButton
-                    variant="ghost"
-                    class="min-h-[36px] min-w-[36px] !p-2"
-                    title="设置"
-                    @click="openSettings(acc)"
-                  >
-                    <span class="i-carbon-settings" />
-                  </BaseButton>
-                  <BaseButton
-                    variant="ghost"
-                    class="min-h-[36px] min-w-[36px] !p-2"
-                    title="编辑"
-                    @click="openEditModal(acc)"
-                  >
-                    <span class="i-carbon-edit" />
-                  </BaseButton>
-                  <BaseButton
-                    variant="ghost"
-                    class="min-h-[36px] min-w-[36px] text-red-500 !p-2 dark:text-red-400 hover:text-red-600 dark:hover:text-red-300"
-                    title="删除"
-                    @click="handleDelete(acc)"
-                  >
-                    <span class="i-carbon-trash-can" />
-                  </BaseButton>
-                </div>
-              </div>
-            </div>
+          <div v-if="accountsLoading && accounts.length === 0" class="py-8 text-center text-gray-500" role="status">
+            正在读取游戏账号…
           </div>
+          <p v-else-if="accounts.length === 0" class="inset-group px-4 py-10 text-center text-gray-500">
+            还没有游戏账号，点「添加账号」开始托管。
+          </p>
 
-          <AccountModal
-            :show="showModal"
-            :edit-data="editingAccount"
-            @close="showModal = false"
-            @saved="handleSaved"
-          />
+          <ul v-else class="inset-group">
+            <li v-for="acc in accounts" :key="acc.id" class="inset-row game-row">
+              <button
+                type="button"
+                class="game-identity"
+                :aria-pressed="String(currentAccountId) === String(acc.id)"
+                @click="accountStore.selectAccount(String(acc.id))"
+              >
+                <AccountAvatar :account="acc" :size="42" />
+                <span class="min-w-0">
+                  <strong class="block truncate">{{ acc.name || acc.nick || acc.id }}</strong>
+                  <small>{{ getPlatformLabel(acc.platform) }} {{ acc.uin || '未绑定' }}</small>
+                </span>
+                <span v-if="String(currentAccountId) === String(acc.id)" class="i-carbon-checkmark shrink-0" aria-label="当前账号" />
+              </button>
+              <span class="game-status" :class="{ 'is-online': acc.hosting ? acc.hosting.phase === 'online' : acc.running, 'needs-login': needsLogin(acc) }">
+                {{ needsLogin(acc) ? '待重新登录' : acc.hosting ? hostingLabel(acc.hosting.phase) : acc.running ? '运行中' : '已停止' }}
+              </span>
+
+              <div class="game-actions">
+                <BaseButton
+                  variant="secondary"
+                  :loading="toggling.has(String(acc.id))"
+                  @click="toggleAccount(acc)"
+                >
+                  {{ hostingEnabled(acc) ? '停止托管' : needsLogin(acc) ? '重新登录' : '启动托管' }}
+                </BaseButton>
+                <button type="button" class="section-link" @click="openSettings(acc)">策略</button>
+                <button type="button" class="section-link" @click="editRemark(acc)">备注</button>
+                <button
+                  v-if="hostingEnabled(acc) || !needsLogin(acc)"
+                  type="button" class="section-link" title="编辑账号" @click="editAccount(acc)"
+                >
+                  {{ needsLogin(acc) ? '重新登录' : '编辑' }}
+                </button>
+                <button
+                  type="button" class="delete-account" title="删除账号" :aria-label="`删除账号 ${acc.name || acc.id}`"
+                  @click="handleDelete(acc)"
+                >
+                  <span class="i-carbon-trash-can" />
+                </button>
+              </div>
+            </li>
+          </ul>
+          <div v-if="accounts.length" class="account-tools">
+            <span>点账号名称可切换当前账号</span>
+            <button
+              type="button"
+              class="section-link"
+              :disabled="stoppedAccountsCount === 0 || clearStoppedLoading"
+              @click="openClearStoppedConfirm"
+            >
+              清理已停止账号 ({{ stoppedAccountsCount }})
+            </button>
+          </div>
 
           <ConfirmModal
             :show="showDeleteConfirm"
@@ -1954,12 +1865,15 @@ onBeforeUnmount(() => {
                 <div
                   class="w-full flex items-center justify-between border border-gray-200 rounded-lg bg-gray-50 px-3 py-2 text-gray-500 dark:border-gray-600 dark:bg-gray-800/50 dark:text-gray-400"
                 >
-                  <span class="truncate">{{ strategyPreviewLabel ?? '加载中...' }}</span>
-                  <span class="shrink-0 text-lg text-gray-400">▼</span>
+                  <span class="truncate">{{ !isAccountConnected(currentAccountId) ? '账号在线后可预览' : seedOptionsUnavailable ? '暂时无法预览' : strategyPreviewLabel ?? '正在读取种子…' }}</span>
                 </div>
               </div>
             </div>
 
+            <div v-if="seedOptionsUnavailable && isAccountConnected(currentAccountId)" class="flex items-center justify-between gap-2 text-sm text-gray-500">
+              种子列表暂不可用，已保留原设置。
+              <button type="button" class="section-link" @click="fetchSeedOptions(currentAccountId, true)">重新读取</button>
+            </div>
             <div v-if="localStrategySettings.plantingStrategy === 'bag_priority'" class="space-y-3">
               <BaseSelect
                 v-model="localStrategySettings.bagSeedFallbackStrategy"
@@ -2743,6 +2657,107 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@media (max-width: 540px) {
+  .settings-tab-icon {
+    display: none;
+  }
+}
+
+.game-row {
+  gap: 16px;
+}
+
+.game-identity,
+.game-actions,
+.account-tools {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.game-identity {
+  flex: 1;
+  min-height: 52px;
+  font-size: 15px;
+  text-align: left;
+}
+
+.game-identity[aria-pressed='true'],
+.game-identity:hover {
+  color: var(--ui-primary);
+}
+
+.game-status,
+.game-identity small,
+.account-tools,
+.account-heading h2 span {
+  font-size: 13px;
+  font-weight: var(--fw-400);
+  color: var(--ui-muted);
+}
+
+.game-identity small {
+  overflow-wrap: anywhere;
+}
+
+.game-status.is-online {
+  color: var(--ui-success);
+}
+
+.game-status.needs-login {
+  color: var(--ui-warning);
+}
+
+.game-actions {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.game-actions .section-link,
+.delete-account {
+  display: grid;
+  min-width: 44px;
+  min-height: 44px;
+  place-items: center;
+  padding-inline: 4px;
+}
+
+.delete-account {
+  margin-inline-end: -8px;
+  font-size: 17px;
+  color: var(--ui-danger);
+}
+
+.account-tools {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  padding-inline: 4px;
+}
+
+.account-tools .section-link:disabled {
+  color: var(--ui-subtle);
+}
+
+@media (max-width: 760px) {
+  .game-row {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding-block: 14px 8px;
+  }
+
+  .game-actions {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0;
+  }
+
+  .game-actions .section-link {
+    min-width: 40px;
+  }
+}
+
 .notification-type-option {
   display: flex;
   min-width: 0;

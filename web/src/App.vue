@@ -32,12 +32,20 @@ watch(serverWebBuildId, (buildId) => {
     appUpdateStore.observeBuildId(buildId)
 }, { immediate: true })
 
+// 只处理其他标签页的原生登录切换，重新校验路由并丢弃内存里的私有页面和实时连接。
+function onSessionStorage(event: StorageEvent) {
+  if (event.isTrusted && event.storageArea === localStorage && (event.key === 'admin_token' || event.key === null))
+    window.location.reload()
+}
+
 onMounted(() => {
+  window.addEventListener('storage', onSessionStorage)
   usePublicConfigStore().fetchConfig()
   appUpdateStore.startMonitoring()
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('storage', onSessionStorage)
   appUpdateStore.stopMonitoring()
 })
 </script>

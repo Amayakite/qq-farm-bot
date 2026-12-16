@@ -78,5 +78,21 @@
     "wish_cooldown": 86400,
     "display_order": 1,
     "category": "1"
+  },
+  {
+    "series_id": 3002,
+    "series_name": "蜀不胜数",
+    "series_icon": "gui/texture/mutant/icon/collect_1_3/spriteFrame",
+    "series_big_icon": "gui/texture/collect/collectIcon/icon_collect_1_3/spriteFrame",
+    "bg": "gui/prefab/collect/collect_bg/collect_bg_04",
+    "bg_img_url": "gui/texture/collect/collectBg/fx_collect_bg_06",
+    "display": true,
+    "desc": null,
+    "series_rarity": 3,
+    "unlock_condition_ids": null,
+    "wish_bonus": 10000,
+    "wish_cooldown": 172800,
+    "display_order": 5,
+    "category": "1"
   }
 ]

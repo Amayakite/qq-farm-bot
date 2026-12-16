@@ -13,14 +13,8 @@ const showPass = computed({
 </script>
 
 <template>
-  <main class="space-y-4 p-4 lg:p-6">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div><h1 class="text-xl font-bold">宠物旅行</h1><p class="mt-1 text-sm text-gray-500">查看行程、明信片和活动奖励</p></div>
-      <button class="rounded-lg border px-4 py-2 text-sm" type="button" @click="showPass = !showPass">
-        {{ showPass ? '返回旅行' : '川蜀纪行奖励' }}
-      </button>
-    </div>
+  <main class="min-w-0">
     <ChuanShuActivityPage v-if="showPass" @back="showPass = false" />
-    <PetTravelPanel v-else />
+    <PetTravelPanel v-else @pass="showPass = true" />
   </main>
 </template>

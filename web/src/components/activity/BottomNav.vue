@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { ActivityTabKey } from '@/stores/activity-center'
+import type { StellarTabKey } from '@/components/activity/gameplays'
 
-export type ActivityTab = ActivityTabKey
+export type ActivityTab = StellarTabKey
 
 withDefaults(defineProps<{
   modelValue: ActivityTab

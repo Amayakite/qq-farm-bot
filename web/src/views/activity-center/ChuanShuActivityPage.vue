@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
 import ActivityShell from '@/components/activity/ActivityShell.vue'
 import { ChuanshuPassTab } from '@/components/activity/gameplays/chuanshu'
 import { useAccountStore } from '@/stores/account'
@@ -9,12 +10,19 @@ import { useTravelStore } from '@/stores/travel'
 /** 活动「川蜀纪行」只保留战令 pass；宠物旅行是长期玩法，已移到「个人 → 宠物 → 旅行」。 */
 const emit = defineEmits<{ back: [] }>()
 
+const route = useRoute()
 const accountStore = useAccountStore()
 const travelStore = useTravelStore()
 const { currentAccountId } = storeToRefs(accountStore)
 const { pass, passLoading, error, pending } = storeToRefs(travelStore)
 
+let clockOffset = 0
 const now = ref(Math.floor(Date.now() / 1000))
+watch(pass, (value) => {
+  const local = Math.floor(Date.now() / 1000)
+  clockOffset = value?.serverTime ? value.serverTime - local : 0
+  now.value = local + clockOffset
+}, { immediate: true })
 
 function accountId() {
   return String(currentAccountId.value || '')
@@ -27,6 +35,8 @@ const remainingText = computed(() => {
   const left = end - now.value
   if (left <= 0)
     return '活动已结束'
+  if (left < 3600)
+    return `剩余 ${Math.ceil(left / 60)} 分钟`
   const days = Math.floor(left / 86400)
   const hours = Math.floor((left % 86400) / 3600)
   return days > 0 ? `剩余 ${days} 天 ${hours} 小时` : `剩余 ${hours} 小时`
@@ -45,7 +55,7 @@ watch(currentAccountId, refresh, { immediate: true })
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   timer = setInterval(() => {
-    now.value = Math.floor(Date.now() / 1000)
+    now.value = Math.floor(Date.now() / 1000) + clockOffset
   }, 30000)
 })
 onUnmounted(() => clearInterval(timer))
@@ -66,6 +76,9 @@ function claimPass() {
           <h1>川蜀纪行</h1>
           <p>{{ remainingText || '活动奖励与进度' }}</p>
         </div>
+        <RouterLink v-if="route.name !== 'pet-travel'" class="chuanshu__travel" :to="{ name: 'pet-travel' }">
+          宠物旅行
+        </RouterLink>
         <button type="button" class="chuanshu__refresh" :disabled="passLoading" @click="refresh">
           {{ passLoading ? '刷新中…' : '刷新' }}
         </button>
@@ -85,9 +98,11 @@ function claimPass() {
       </div>
 
       <main v-else class="chuanshu__body">
+        <p v-if="error" class="mb-3 text-sm" role="alert" style="color: var(--ui-danger)">{{ error }}</p>
         <ChuanshuPassTab
           :pass="pass"
           :pending="pendingMap.claimPass"
+          :closed="!!pass?.endTime && now >= pass.endTime"
           @claim="claimPass"
         />
       </main>
@@ -145,6 +160,12 @@ function claimPass() {
   margin: 2px 0 0;
   font-size: 11.5px;
   color: var(--ui-muted);
+}
+.chuanshu__travel {
+  color: var(--ui-primary);
+  font-size: 13px;
+  line-height: 36px;
+  text-decoration: none;
 }
 .chuanshu__refresh {
   padding: 6px 14px;

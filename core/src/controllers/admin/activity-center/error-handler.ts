@@ -101,6 +101,8 @@ const ACTIVITY_ERROR_MESSAGES: Record<string, string> = {
 function activityErrorResponse(error: any): { code: string; message: string } {
     const rawMessage = String(error?.message || error || '活动操作失败');
     const protocolCode = String(error?.code || rawMessage.match(/\bcode=(\d+)\b/)?.[1] || '');
+    // 故友重逢只为服务内的用户提示设置 FR_ 代码。网关错误继续走下方通用映射。
+    if (protocolCode.startsWith('FR_')) return { code: protocolCode, message: rawMessage };
     if (protocolCode.startsWith('TRAVEL_')) {
         const reason = rawMessage.match(/\bcode=(\d+)\b/)?.[1];
         if (reason === '1000019') return { code: protocolCode, message: '旅行所需的道具或余额不足' };

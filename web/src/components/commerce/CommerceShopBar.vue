@@ -39,7 +39,8 @@ defineEmits<{ refresh: [] }>()
         class="shop-currency"
         :title="`${currency.name}：${currency.amount === null ? '余额未确认' : currency.amount.toLocaleString()}`"
       >
-        <CommerceItemImage :src="currency.image" :alt="currency.name" size="sm" />
+        <span v-if="!currency.image">{{ currency.name }}</span>
+        <CommerceItemImage v-else :src="currency.image" :alt="currency.name" size="sm" />
         <b>{{ currency.amount === null ? '--' : currency.amount.toLocaleString() }}</b>
       </span>
       <NButton secondary circle :loading="loading" :disabled="disabled" :title="refreshLabel" :aria-label="refreshLabel" @click="$emit('refresh')">

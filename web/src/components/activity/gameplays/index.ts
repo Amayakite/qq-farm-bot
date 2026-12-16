@@ -1,90 +1,125 @@
-import type { ActivityGameplayModule, ResolvedActivityGameplay } from './types'
-import type { ActivityDirectoryItemDto, ActivityGameplayKey } from '@/stores/activity-center'
-import { charityGameplay } from './charity'
-import { petGameplay } from './pet'
-import { qingMeiGameplay } from './qingmei'
-import { qixiGameplay } from './qixi'
-import { stellarGameplay } from './stellar'
-import { weatherGameplay } from './weather'
-import { yishuHuanfuGameplay } from './yishuhuanfu'
+import type { Component } from 'vue'
 
-const gameplayModules: Record<ActivityGameplayKey, ActivityGameplayModule> = {
-  muge: { key: 'muge', defaultTab: 'muge', tabs: ['muge'] },
-  pet: petGameplay,
-  wish: { key: 'wish', defaultTab: 'wish', tabs: ['wish'] },
-  milk: { key: 'milk', defaultTab: 'milk', tabs: ['milk'] },
-  happy: { key: 'happy', defaultTab: 'happy', tabs: ['happy'] },
-  stellar: stellarGameplay,
-  qixi: qixiGameplay,
-  qingmei: qingMeiGameplay,
-  charity: charityGameplay,
-  weather: weatherGameplay,
-  yishuhuanfu: yishuHuanfuGameplay,
+// 此处只依赖目录的原始字段。页面键由下文的清单生成，不能反向依赖已归一化的 store 类型。
+interface PageEntry {
+  activityIds: string[]
+  instanceId?: string | null
+  detailTarget: string | null
+  gameplayTargets: string[]
 }
 
-function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayKey | null {
-  if (activity.detailTarget === 'wish' || activity.detailTarget === 'happy')
-    return activity.detailTarget
-  if (activity.gameplayKey)
-    return activity.gameplayKey
-  if (activity.detailTarget === 'pet' || activity.activityIds.some(id => ['2026090100', '2026090101', '2026090102', '2026090103'].includes(id)))
-    return 'pet'
-  if (activity.detailTarget === 'weather')
-    return 'weather'
-  if (activity.detailTarget === 'charity')
-    return 'charity'
-  if (activity.detailTarget === 'yishuhuanfu')
-    return 'yishuhuanfu'
-  if (activity.detailTarget === 'qixi')
-    return 'qixi'
-  if (activity.detailTarget === 'qingmei')
-    return 'qingmei'
-  if (activity.detailTarget)
-    return 'stellar'
-
-  const activityIds = new Set(activity.activityIds.map(id => id.trim()))
-  if (['2026072700', '2026072701'].some(id => activityIds.has(id)))
-    return 'stellar'
-  if (['2026070300', '2026070301', '2026070302', '2026070303', '2026070304', '2026070305'].some(id => activityIds.has(id)))
-    return 'weather'
-  if (['2026081800', '2026081801', '2026081802'].some(id => activityIds.has(id)))
-    return 'qixi'
-  if (['2026081200', '2026081201', '2026081202'].some(id => activityIds.has(id)))
-    return 'qingmei'
-  if (['2026090900', '2026090901'].some(id => activityIds.has(id)))
-    return 'charity'
-  if (['2026111707', '2026111708', '2026111709'].some(id => activityIds.has(id)))
-    return 'yishuhuanfu'
-
-  const name = activity.name.trim()
-  if (name.includes('雨落成诗'))
-    return 'weather'
-  if (name.includes('鹊桥寄情'))
-    return 'qixi'
-  if (name.includes('青梅') || name.includes('青酿'))
-    return 'qingmei'
-  if (name.includes('公益小红花'))
-    return 'charity'
-  if (name.includes('以薯换福'))
-    return 'yishuhuanfu'
-  if (/千星|星砂|星宿|节令/.test(name))
-    return 'stellar'
-  return null
+interface ActivityPage {
+  load: () => Promise<{ default: Component }>
+  props?: (entry: PageEntry) => Record<string, unknown>
+  image?: string
+  icon?: string
+  // 复用老活动的集中式快照。新页面默认自行按账号读写。
+  detail?: { path: string, field?: 'qixi' | 'qingMei' | 'charity' | 'weather' }
+  // 仅供缺少玩法标记的旧目录兼容。新活动、复刻的 ID 和周期均在服务端登记。
+  legacyIds?: readonly string[]
 }
 
-export function resolveActivityGameplay(activity: ActivityDirectoryItemDto): ResolvedActivityGameplay | null {
-  const gameplayKey = inferGameplayKey(activity)
-  if (!gameplayKey)
+const stellarTabs = ['travel', 'constellation', 'shop', 'solar'] as const
+export type StellarTabKey = typeof stellarTabs[number]
+
+function registerPages<K extends string>(entries: Record<K, ActivityPage>): Record<K, ActivityPage> {
+  return entries
+}
+
+// 每个入口各自加载，打开目录时不下载全部活动的组件和样式。
+const pages = registerPages({
+  'friend-recall': {
+    load: () => import('@/views/activity-center/FriendRecallPage.vue'),
+    props: entry => ({ activityId: entry.instanceId || entry.activityIds.find(id => id === '2026111801') }),
+    image: '/activity-assets/friend-recall/icon.png',
+  },
+  chuanshu: {
+    load: () => import('@/views/activity-center/ChuanShuActivityPage.vue'),
+    image: '/activity-assets/chuanshu/petTravelDogIcon/icon_petTravel_dog_0.png',
+    legacyIds: ['2026122500', '2026122501'],
+  },
+  muge: {
+    load: () => import('@/views/activity-center/MugePage.vue'),
+    image: '/activity-assets/muge/icon.png',
+  },
+  pet: {
+    load: () => import('@/views/activity-center/PetDiaryPage.vue'),
+    icon: 'i-carbon-dog-walker',
+    legacyIds: ['2026090100', '2026090101', '2026090102', '2026090103'],
+  },
+  wish: {
+    load: () => import('@/views/activity-center/AutumnActivityPage.vue'),
+    props: () => ({ kind: 'wish' }),
+    image: '/activity-assets/autumn/wish.png',
+  },
+  milk: {
+    load: () => import('@/views/activity-center/MilkTeaPage.vue'),
+    image: '/activity-assets/milk-tea/logo.png',
+  },
+  happy: {
+    load: () => import('@/components/activity/ShareRewardActivity.vue'),
+    props: entry => ({ activityId: entry.instanceId || entry.activityIds.find(id => ['2026092501', '2026110104'].includes(id)) || '' }),
+    image: '/activity-assets/autumn/happy.png',
+  },
+  stellar: {
+    load: () => import('@/views/activity-center/StellarActivityPage.vue'),
+    props: entry => ({ entryTab: [entry.detailTarget, ...entry.gameplayTargets].find(tab => tab && isStellarTab(tab)) || 'travel' }),
+    icon: 'i-carbon-star',
+    detail: { path: 'stellar' },
+    legacyIds: ['2026072700', '2026072701'],
+  },
+  qixi: {
+    load: () => import('@/views/activity-center/QixiActivityPage.vue'),
+    icon: 'i-carbon-favorite',
+    detail: { path: 'qixi', field: 'qixi' },
+    legacyIds: ['2026081800', '2026081801', '2026081802'],
+  },
+  qingmei: {
+    load: () => import('@/views/activity-center/QingMeiActivityPage.vue'),
+    icon: 'i-carbon-fruit-bowl',
+    detail: { path: 'qingmei', field: 'qingMei' },
+    legacyIds: ['2026081200', '2026081201', '2026081202'],
+  },
+  charity: {
+    load: () => import('@/views/activity-center/CharityActivityPage.vue'),
+    icon: 'i-carbon-favorite-filled',
+    detail: { path: 'charity-red-flower', field: 'charity' },
+    legacyIds: ['2026090900', '2026090901'],
+  },
+  weather: {
+    load: () => import('@/views/activity-center/WeatherActivityPage.vue'),
+    icon: 'i-carbon-rain',
+    detail: { path: 'weather', field: 'weather' },
+    legacyIds: ['2026070300', '2026070301', '2026070302', '2026070303', '2026070304', '2026070305'],
+  },
+  yishuhuanfu: {
+    load: () => import('@/views/activity-center/YishuHuanfuActivityPage.vue'),
+    icon: 'i-carbon-sprout',
+    legacyIds: ['2026111707', '2026111708', '2026111709'],
+  },
+})
+
+export type ActivityGameplayKey = keyof typeof pages
+export type ActivityTabKey = Exclude<ActivityGameplayKey, 'stellar'> | StellarTabKey
+export const activityPages: Readonly<Record<ActivityGameplayKey, ActivityPage>> = pages
+const keys = Object.keys(pages) as ActivityGameplayKey[]
+
+function isStellarTab(value: string): value is StellarTabKey {
+  return stellarTabs.some(tab => value === tab)
+}
+
+export function isActivityTab(value: string): value is ActivityTabKey {
+  return isStellarTab(value) || (value !== 'stellar' && keys.some(key => key === value))
+}
+
+export function resolveActivityKey(key: string | undefined, tab: ActivityTabKey | null, ids: string[]): ActivityGameplayKey | null {
+  if (keys.some(candidate => candidate === key))
+    return key as ActivityGameplayKey
+  // 已由新版服务端指定但旧面板不认识的玩法只能显示时间，不按同名活动猜写操作。
+  if (key !== undefined)
     return null
-  const module = gameplayModules[gameplayKey]
-  if (!module)
-    return null
-  const entryTab = activity.detailTarget && module.tabs.includes(activity.detailTarget)
-    ? activity.detailTarget
-    : activity.gameplayTargets.find(tab => module.tabs.includes(tab)) || module.defaultTab
-  return { module, entryTab, activity }
-}
-
-export function activityHasGameplay(activity: ActivityDirectoryItemDto) {
-  return resolveActivityGameplay(activity) !== null
+  if (tab)
+    return isStellarTab(tab) ? 'stellar' : tab
+  return keys.find(k => activityPages[k].legacyIds?.some(id => ids.includes(id)))
+    || null
 }

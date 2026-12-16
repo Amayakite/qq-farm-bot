@@ -1,22 +1,19 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test from 'node:test'
+import { loadSource } from './helpers/source.mjs'
 const require = createRequire(import.meta.url)
 const { createPinia, disposePinia } = require('pinia')
-const ts = require('typescript')
+const registry = loadSource('components/activity/gameplays/index')
 function store(t, name, api, account = 'a') {
   const pinia = createPinia()
   t.after(() => disposePinia(pinia))
   let current = account
-  const previous = globalThis.localStorage
-  globalThis.localStorage = { getItem: () => current }
-  t.after(() => { globalThis.localStorage = previous })
-  const source = readFileSync(new URL(`../src/stores/${name}.ts`, import.meta.url), 'utf8')
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } })
-  const module = { exports: {} }
-  new Function('require', 'module', 'exports', outputText)(id => id === '@/api' ? { __esModule: true, default: api, getApiErrorMessage: value => value?.message || 'error' } : require(id), module, module.exports)
-  return { value: module.exports[name === 'commerce' ? 'useCommerceStore' : 'useActivityCenterStore'](pinia), select: id => current = id }
+  const stores = loadSource(`stores/${name}`, {
+    '@/api': { __esModule: true, default: api, getApiErrorMessage: value => value?.message || 'error' },
+    '@/components/activity/gameplays': registry,
+  }, { getItem: () => current })
+  return { value: stores[name === 'commerce' ? 'useCommerceStore' : 'useActivityCenterStore'](pinia), select: id => current = id }
 }
 test('new activity directory bindings survive normalization as independent pages', async (t) => {
   const { value } = store(t, 'activity-center', { get: async () => ({ data: { ok: true, data: { activities: ['wish', 'happy'].map((key, i) => ({ id: String(2026092400 + i * 100), name: key, gameplayKey: key, detailTarget: key, gameplayTargets: [key] })) } } }) })
@@ -82,11 +79,7 @@ test('merchant clears previous account goods and invalidates pending loads on re
 })
 
 function purchaseAction() {
-  const source = readFileSync(new URL('../src/utils/mall-purchase.ts', import.meta.url), 'utf8')
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
-  const module = { exports: {} }
-  new Function('require', 'module', 'exports', outputText)(require, module, module.exports)
-  return module.exports.getMallPurchaseAction
+  return loadSource('utils/mall-purchase').getMallPurchaseAction
 }
 
 test('mall actions distinguish stock, entitlement and current currency balances', () => {
@@ -127,3 +120,36 @@ test('delayed diamond balance cannot leak across accounts or an account round tr
   assert.equal(value.mall.goods[0].price.balance, 99)
   assert.deepEqual(requests.map(request => request.options.headers['x-account-id']), ['a', 'a', 'b', 'b', 'a', 'a'])
 })
+
+for (const kind of ['mall', 'mystery']) {
+  test(`${kind} purchase cannot update a new session or clear a later purchase after A → B → A`, async (t) => {
+    const pending = []
+    const { value, select } = store(t, 'commerce', {
+      get: async () => ({ data: { ok: true, data: kind === 'mall'
+        ? { slotType: 1, currencies: [], goods: [{ id: 12, price: { id: 1, count: 6 }, rewards: [] }] }
+        : { active: true, npc: { id: 12 } } } }),
+      post: () => new Promise(resolve => pending.push(resolve)),
+    })
+    const open = id => {
+      select(id)
+      value.reset()
+      return kind === 'mall' ? value.fetchMall(id) : value.fetchMystery(id)
+    }
+    const buy = () => kind === 'mall' ? value.purchaseMall('a', value.mall.goods[0], 1) : value.purchaseMystery('a', 12)
+    await open('a')
+    const old = buy()
+    await open('b')
+    assert.equal(await buy(), false)
+    await open('a')
+    const current = buy()
+    const result = { data: { ok: true, data: { shop: { marker: 'old' }, catalog: null } } }
+    pending[0](result)
+    assert.equal(await old, false)
+    assert.equal(value.notice, '')
+    assert.equal(kind === 'mall' ? value.purchasingGoodsId === 12 : value.mysteryPurchasing, true)
+    assert.equal(kind === 'mall' ? value.mall.goods.length : value.mystery.npc.id, kind === 'mall' ? 1 : 12)
+    pending[1](result)
+    assert.equal(await current, true)
+    assert.match(value.notice, /购买成功/)
+  })
+}

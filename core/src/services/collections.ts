@@ -1,4 +1,6 @@
-export {};
+import travelCatalog from '../activity-data/travel-2026122501.json';
+
+const travelCollections = new Map(travelCatalog.collections.map(row => [row.id, row]));
 
 const { getItemById, getItemImageById } = require('../config/gameConfig');
 const fs = require('node:fs');
@@ -76,7 +78,7 @@ function normalizeCollections(reply: any): any {
                 .sort((a: any, b: any) => a.display_order - b.display_order).map((item: any) => {
                     const state: any = owned.get(String(item.item_id));
                     const starLevel = state?.star_level || 0;
-                    const definition = getItemById(item.item_id);
+                    const definition = getItemById(item.item_id) || travelCollections.get(item.item_id);
                     const nextStar = starConfig.find((entry: any) => entry.series_id === row.series_id && entry.star_level === starLevel + 1);
                     const scores = scoreConfig.find((entry: any) => entry.star_level === starLevel && Number(entry.category) === CATEGORY);
                     const unlocked = conditionsMet(row.unlock_condition_ids, owned) && conditionsMet(item.unlock_condition_ids, owned);
@@ -84,7 +86,10 @@ function normalizeCollections(reply: any): any {
                     const copiesNeeded = nextStarCosts.find(cost => cost.itemId === item.item_id)?.count;
                     return {
                         id: item.item_id, name: definition?.name || `藏品${item.item_id}`, description: definition?.desc || '',
-                        image: getItemImageById(item.item_id), starLevel, maxStarLevel: 5,
+                        image: travelCollections.has(item.item_id)
+                            ? `/activity-assets/chuanshu/collectIcon/${travelCollections.get(item.item_id).icon}.png`
+                            : getItemImageById(item.item_id),
+                        starLevel, maxStarLevel: 5,
                         ownCount: quantity(state?.own_count), activated: starLevel > 0, isNew: state?.is_new === true,
                         score: scores ? Number(scores.score.split(';')[row.series_rarity - 1]) : 0,
                         displayed: quantity(display?.item_id) === String(item.item_id),
@@ -276,6 +281,24 @@ function operateCollections(action: string, input: any = {}): Promise<any> {
     throw collectionError('INVALID_ARGUMENT', '未知的藏品操作');
 }
 
+/** 旅行设置只授权用一份同名副本激活本期文创，不允许消费货币、升级或波及普通藏品。 */
+function travelActivationCandidates(snapshot: any) {
+    return (snapshot?.series || []).flatMap((series: any) => series.items || [])
+        .filter((item: any) => {
+            const cost = item.nextStarCosts?.[0];
+            return travelCollections.has(item.id) && item.starLevel === 0 && item.canUpgrade === true
+                && item.nextStarCosts?.length === 1 && cost.itemId === item.id && Number(cost.count) === 1;
+        })
+        .map((item: any) => ({
+            collectionId: item.id, expectedStarLevel: 0,
+            expectedCosts: [{ itemId: item.id, count: 1 }],
+        }));
+}
+
+async function getTravelActivationCandidates() {
+    return travelActivationCandidates(await getCollectionsSnapshot());
+}
+
 function getMutationCatalog(): any {
     const effects = mutants.filter((row: any) => !row.hide_ui).sort((a: any, b: any) => a.sort - b.sort).map((row: any) => {
         const [action, value] = String(row.actions).split(':').map(Number);
@@ -298,4 +321,4 @@ function getMutationCatalog(): any {
     };
 }
 
-module.exports = { getCollectionsSnapshot, normalizeCollections, getMutationCatalog, prepareCollectionUpgrade, upgradeCollection, claimCollectionRewards, setCollectionDisplay, operateCollections };
+module.exports = { getCollectionsSnapshot, normalizeCollections, travelActivationCandidates, getTravelActivationCandidates, getMutationCatalog, prepareCollectionUpgrade, upgradeCollection, claimCollectionRewards, setCollectionDisplay, operateCollections };

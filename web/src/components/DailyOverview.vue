@@ -51,6 +51,8 @@ function getGiftStatusText(gift: any) {
     if (gift.result === 'none' && gift.doneToday)
       return '今日已检查（无奖励）'
   }
+  if (gift.result === 'unavailable' && !gift.doneToday)
+    return gift.enabled ? '暂不可领' : '未开启'
   if (gift.result === 'error')
     return '领取失败'
   if (gift.result === 'partial')
@@ -87,6 +89,8 @@ function formatGiftSubText(gift: any) {
     if (!gift.doneToday)
       return scheduleText
   }
+  if (gift.result === 'unavailable' && !gift.doneToday && gift.enabled)
+    return gift.lastError || '稍后自动复查'
   if (gift.result === 'error' || gift.result === 'partial')
     return gift.lastAt ? `最近检查 ${formatTime(Number(gift.lastAt))}` : '等待下次检查'
   if (gift.key === 'daily_share' && gift.mode === 'check_only') {

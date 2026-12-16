@@ -36,9 +36,10 @@ const toast = useToastStore()
 const route = useRoute()
 const router = useRouter()
 const activeTab = computed(() => route.query.tab === 'codes' || route.query.tab === 'audit' ? route.query.tab : 'tenants')
-const loading = ref(false)
+const loading = ref(true)
+const overviewLoaded = ref(false)
 const tenants = ref<Tenant[]>([])
-const stats = ref({ total: 0, unused: 0, redeemed: 0, batchCount: 0 })
+const stats = ref<Partial<Record<'total' | 'unused' | 'redeemed' | 'batchCount', number>>>({})
 const selectedTenant = ref('')
 const managed = computed(() => tenants.value.find(tenant => tenant.id === selectedTenant.value))
 const tenantFilters = [
@@ -97,14 +98,19 @@ const modalMessage = computed(() => {
 })
 
 const summary = computed(() => {
-  const activeTenantCount = tenants.value.filter(tenant => tenant.status === 'active' && (!tenant.expiresAt || tenant.expiresAt > Date.now())).length
-  const totalAccounts = tenants.value.reduce((sum, tenant) => sum + tenant.accountCount, 0)
-  const runningAccounts = tenants.value.reduce((sum, tenant) => sum + tenant.runningCount, 0)
+  if (activeTab.value === 'codes') {
+    return [
+      { label: '待兑换', value: stats.value.unused },
+      { label: '已兑换', value: stats.value.redeemed },
+      { label: '生成批次', value: stats.value.batchCount },
+      { label: '共生成', value: stats.value.total },
+    ]
+  }
   return [
-    { label: '租户', value: tenants.value.length, detail: `有效 ${activeTenantCount}`, icon: 'i-carbon-user-multiple' },
-    { label: '游戏账号', value: totalAccounts, detail: `运行中 ${runningAccounts}`, icon: 'i-carbon-game-console' },
-    { label: '激活码', value: stats.value.total, detail: `待兑换\u00A0${stats.value.unused} · 已兑换\u00A0${stats.value.redeemed}`, icon: 'i-carbon-ticket' },
-    { label: '生成批次', value: stats.value.batchCount, detail: '', icon: 'i-carbon-catalog' },
+    { label: '全部租户', value: tenants.value.length },
+    { label: '有效租户', value: tenants.value.filter(t => t.status === 'active' && (!t.expiresAt || t.expiresAt > Date.now())).length },
+    { label: '游戏账号', value: tenants.value.reduce((sum, t) => sum + (Number(t.accountCount) || 0), 0) },
+    { label: '运行中', value: tenants.value.reduce((sum, t) => sum + (Number(t.runningCount) || 0), 0) },
   ]
 })
 
@@ -125,11 +131,12 @@ async function loadOverview() {
   loading.value = true
   try {
     const { data } = await api.get('/api/admin/overview', { skipErrorToast: true } as any)
-    if (!data?.ok)
+    if (!data?.ok || !Array.isArray(data.data?.tenants))
       throw new Error(getApiErrorMessage(data, '管理员概览加载失败'))
     if (sequence === loadSequence) {
-      tenants.value = data.data.tenants || []
-      stats.value = data.data.codes
+      tenants.value = data.data.tenants
+      stats.value = data.data.codes || {}
+      overviewLoaded.value = true
     }
   }
   catch (error) {
@@ -217,23 +224,6 @@ onMounted(loadOverview)
 
 <template>
   <div class="admin-page space-y-4">
-    <div class="summary-grid">
-      <div v-for="item in summary" :key="item.label" class="summary-card farm-card rounded-xl">
-        <div>
-          <div class="muted text-xs">
-            {{ item.label }}
-          </div>
-          <div class="mt-1 text-2xl font-semibold">
-            {{ item.value }}
-          </div>
-          <div v-if="item.detail" class="muted mt-1 text-xs">
-            {{ item.detail }}
-          </div>
-        </div>
-        <span class="summary-icon" :class="item.icon" aria-hidden="true" />
-      </div>
-    </div>
-
     <nav class="admin-tabs" aria-label="用户与激活码">
       <RouterLink :to="{ query: {} }" class="tab-btn" :class="{ 'tab-btn--active': activeTab === 'tenants' }" :aria-current="activeTab === 'tenants' ? 'page' : undefined">
         租户列表
@@ -246,7 +236,20 @@ onMounted(loadOverview)
       </RouterLink>
     </nav>
 
-    <AdminCodes v-if="activeTab === 'codes'" :tenants="tenants" @manage-tenant="selectedTenant = $event" @changed="loadOverview" />
+    <dl v-if="activeTab !== 'audit'" class="summary-grid">
+      <div v-for="item in summary" :key="item.label">
+        <dt>{{ item.label }}</dt>
+        <dd>{{ overviewLoaded ? item.value ?? '—' : '—' }}</dd>
+      </div>
+    </dl>
+
+    <section v-if="activeTab === 'codes' && route.query.issue === 'renew' && !overviewLoaded" class="farm-card rounded-xl p-4" role="status">
+      {{ loading ? '正在读取续费用户的账号配额…' : '未能读取续费用户的账号配额' }}
+      <BaseButton v-if="!loading" variant="secondary" @click="loadOverview">
+        重新读取
+      </BaseButton>
+    </section>
+    <AdminCodes v-else-if="activeTab === 'codes'" :tenants="tenants" @manage-tenant="selectedTenant = $event" @changed="loadOverview" />
     <AdminAudit v-else-if="activeTab === 'audit'" />
     <section v-else class="farm-card rounded-xl" aria-labelledby="tenants-title">
       <div class="flex items-center justify-between gap-3 p-4">
@@ -419,37 +422,48 @@ onMounted(loadOverview)
 .summary-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  padding-block: 14px;
+  border-radius: var(--ui-radius-card);
+  background: var(--ui-surface-solid);
+  text-align: center;
 }
-.summary-card {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 14px;
+.summary-grid > div + div {
+  border-inline-start: 1px solid var(--ui-border);
 }
-.summary-icon {
-  color: var(--ui-primary);
-  font-size: 20px;
+.summary-grid dt {
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+.summary-grid dd {
+  margin: 4px 0 0;
+  font-size: 21px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 .muted {
   color: var(--ui-muted);
 }
 .admin-tabs {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 3px;
+  padding: 3px;
+  background: color-mix(in srgb, var(--ui-ink) 9%, transparent);
+  border-radius: 12px;
+  max-width: 448px;
 }
 .tab-btn {
-  padding: 7px 14px;
-  border: 1px solid var(--ui-border);
+  flex: 1;
+  padding: 9px 4px;
+  text-align: center;
   border-radius: 9px;
   color: var(--ui-muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 .tab-btn--active {
-  border-color: var(--ui-primary);
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
+  color: var(--ui-ink);
+  background: var(--ui-surface-solid);
+  font-weight: 600;
+  box-shadow: 0 1px 3px #0001;
 }
 .tenant-row {
   display: grid;
@@ -501,8 +515,8 @@ onMounted(loadOverview)
   background: var(--ui-surface-soft);
 }
 @media (max-width: 760px) {
-  .summary-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .summary-grid dt {
+    font-size: 12px;
   }
   .tenant-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -510,11 +524,6 @@ onMounted(loadOverview)
   .tenant-action {
     grid-column: 2;
     grid-row: 1;
-  }
-}
-@media (max-width: 480px) {
-  .summary-card {
-    padding: 10px;
   }
 }
 </style>

@@ -249,11 +249,12 @@ async function getShopInfo(shopId: number): Promise<any> {
     return types.ShopInfoReply.decode(replyBody);
 }
 
-async function buyGoods(goodsId: number, num: number, price: number): Promise<any> {
+async function buyGoods(goodsId: number, num: number, price: number, autoAdd = false): Promise<any> {
     const body = types.BuyGoodsRequest.encode(types.BuyGoodsRequest.create({
         goods_id: toLong(goodsId),
         num: toLong(num),
         price: toLong(price),
+        ...(autoAdd === true ? { auto_add: true } : {}),
     })).finish();
     const { body: replyBody } = await sendMsgAsync('gamepb.shoppb.ShopService', 'BuyGoods', body);
     return types.BuyGoodsReply.decode(replyBody);

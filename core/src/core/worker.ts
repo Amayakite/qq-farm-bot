@@ -1,3 +1,5 @@
+import { activityEndpoints, invokeActivityEndpoint } from '../services/activity-center/endpoints';
+import { syncActivityRewardTimers } from '../services/activity-center/automation';
 export {};
 /**
  * 子进程 Worker - 负责运行单个账号的挂机逻辑
@@ -240,6 +242,12 @@ function startDailyRoutineTimer(runImmediately: boolean = true): void {
         queueIllustratedRoutine();
         const today = getSystemDateKey();
         if (today === lastDailyRunDate) {
+            const free = getFreeGiftDailyState?.();
+            if (free?.nextCheckAt && Date.now() >= free.nextCheckAt) {
+                runExclusiveAutomationTask('mall_free_gifts', async () => {
+                    if (loginReady) await buyFreeGifts();
+                }).catch(() => null);
+            }
             const email = getEmailDailyState();
             if (!email.doneToday && email.result !== 'running' && Date.now() >= email.nextCheckAt) {
                 runExclusiveAutomationTask('email_claim', async () => {
@@ -533,8 +541,21 @@ function startBusinessLoops(): void {
     startMysteryShopTimer();
     startYishuTimer(workerScheduler, () => loginReady);
     startSolarCalendarTimer();
+    syncRewardTimers();
     startTravelTimer(workerScheduler, () => loginReady);
     startCloseFriendTimer(workerScheduler, () => loginReady);
+}
+
+function syncRewardTimers(): void {
+    const generation = runtimeGeneration;
+    syncActivityRewardTimers({
+        scheduler: workerScheduler,
+        ready: () => generation === runtimeGeneration && loginReady && !shutdownStarted,
+        getAutomation,
+        getService: () => require('../services/activity-center'),
+        runExclusive: runExclusiveAutomationTask,
+        log,
+    });
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -678,6 +699,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             startMysteryShopTimer();
             startYishuTimer(workerScheduler, () => loginReady);
             startSolarCalendarTimer();
+            syncRewardTimers();
             startTravelTimer(workerScheduler, () => loginReady);
             startCloseFriendTimer(workerScheduler, () => loginReady);
         }
@@ -986,8 +1008,7 @@ function onKickout(payload: any): void {
 // Only requests that do not switch scenes or mutate game state can bypass the
 // automation lock. Bound concurrency per account and retain gateway throttling.
 const PARALLEL_PANEL_READS = new Set(['getSchedulers', 'getSeeds', 'getBag', 'getDiamondBalance', 'getPetInfo',
-    'getIllustratedSnapshot', 'getCollectionsSnapshot', 'getSolarCalendar', 'getTravelTrip', 'getTravelMemory',
-    'getTravelInvites', 'getTravelMap', 'getTravelDiaries', 'getTravelPass', 'getTravelCardHolders']);
+    'getIllustratedSnapshot', 'getCollectionsSnapshot', 'getSolarCalendar']);
 // The module is loaded per account worker. Mutations and scene changes still use the exclusive lock.
 const { runPanelRead } = require('../services/panel-reads');
 
@@ -1005,8 +1026,13 @@ async function handleApiCall(msg: any): Promise<void> {
             if (!isRunning || shutdownStarted || !loginReady) {
                 throw new Error('账号未连接');
             }
+            const activity = activityEndpoints.get(method);
             const dispatch = async () => {
                 if (!loginReady || shutdownStarted) throw new Error('账号未连接');
+                if (activity) {
+                    result = await invokeActivityEndpoint(require('../services/activity-center'), method, args);
+                    return;
+                }
                 switch (method) {
                 case 'getRanchState':
                     // 打包版的 fork 使用 JSON IPC，会把缺省的好友 GID 编码成 null。
@@ -1182,187 +1208,8 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'getDailyGiftOverview':
                     result = await getDailyGiftOverview(args[0] === true);
                     break;
-                case 'getRanchActivityDirectorySnapshot':
-                    result = await require('../services/activity-center').getRanchActivityDirectorySnapshot();
-                    break;
-                case 'getActivityDirectorySnapshot':
-                    result = await require('../services/activity-center').getActivityDirectorySnapshot();
-                    break;
-                case 'getActivityCenterSnapshot':
-                    result = await require('../services/activity-center').getActivityCenterSnapshot();
-                    break;
-                case 'getCurrentSeasonEvent':
-                    result = await require('../services/activity-center').getCurrentSeasonEvent();
-                    break;
-                case 'getCurrentStellarActivity':
-                    result = await require('../services/activity-center').getCurrentStellarActivity();
-                    break;
-                case 'getCurrentStarSandShop':
-                    result = await require('../services/activity-center').getCurrentStarSandShop();
-                    break;
-                case 'getCurrentSolarTerms':
-                    result = await require('../services/activity-center').getCurrentSolarTerms();
-                    break;
-                case 'getCurrentQixiActivity':
-                    result = await require('../services/activity-center').getCurrentQixiActivity();
-                    break;
-                case 'getCurrentCharityRedFlowerActivity':
-                    result = await require('../services/activity-center').getCurrentCharityRedFlowerActivity();
-                    break;
-                case 'getPetDiary':
-                    result = await require('../services/activity-center').getPetDiary();
-                    break;
-                case 'operatePetDiary':
-                    result = await require('../services/activity-center').operatePetDiary(args[0], args[1]);
-                    break;
-                case 'getPetDiaryRecords':
-                    result = await require('../services/activity-center').getPetDiaryRecords(args[0]);
-                    break;
-                case 'getPetDiaryFriend':
-                    result = await require('../services/activity-center').getPetDiaryFriend(args[0]);
-                    break;
-                case 'claimCharityRedFlowerSeeds':
-                    result = await require('../services/activity-center').claimCharityRedFlowerSeeds();
-                    break;
-                case 'donateCharityRedFlowerLove':
-                    result = await require('../services/activity-center').donateCharityRedFlowerLove();
-                    break;
-                case 'claimCharityRedFlowerDailyGift':
-                    result = await require('../services/activity-center').claimCharityRedFlowerDailyGift();
-                    break;
-                case 'claimCharityRedFlowerProgressReward':
-                    result = await require('../services/activity-center').claimCharityRedFlowerProgressReward(args[0]);
-                    break;
-                case 'getCurrentWeatherActivity':
-                    result = await require('../services/activity-center').getCurrentWeatherActivity();
-                    break;
-                case 'buyWeatherBottle':
-                    result = await require('../services/activity-center').buyWeatherBottle(args[0]);
-                    break;
-                case 'collectWeatherBottle':
-                    result = await require('../services/activity-center').collectWeatherBottle(args[0]);
-                    break;
-                case 'lightWeatherResearch':
-                    result = await require('../services/activity-center').lightWeatherResearch(args[0]);
-                    break;
-                case 'summonWeatherRain':
-                    result = await require('../services/activity-center').summonWeatherRain();
-                    break;
-                case 'claimBattlePassRewards':
-                    result = await require('../services/activity-center').claimBattlePassRewards();
-                    break;
-                case 'exchangeStarSandGoods':
-                    result = await require('../services/activity-center').exchangeStarSandGoods(args[0], args[1]);
-                    break;
-                case 'lightConstellation':
-                    result = await require('../services/activity-center').lightConstellation();
-                    break;
-                case 'claimSolarTerm':
-                    result = await require('../services/activity-center').claimSolarTerm(String(args[0] || ''));
-                    break;
-                case 'getCurrentQingMeiActivity':
-                    result = await require('../services/activity-center').getCurrentQingMeiActivity();
-                    break;
-                case 'claimQingMeiDailySeed':
-                    result = await require('../services/activity-center').claimQingMeiDailySeed();
-                    break;
-                case 'startQingMeiBrew':
-                    result = await require('../services/activity-center').startQingMeiBrew(args[0]);
-                    break;
-                case 'continueQingMeiBrew':
-                    result = await require('../services/activity-center').continueQingMeiBrew();
-                    break;
-                case 'settleQingMeiBrew':
-                    result = await require('../services/activity-center').settleQingMeiBrew();
-                    break;
-                case 'getTravelActivity':
-                    result = await require('../services/activity-center').getTravelActivity();
-                    break;
-                case 'getTravelTrip':
-                    result = await require('../services/activity-center').getTravelTrip();
-                    break;
-                case 'getTravelMemory':
-                    result = await require('../services/activity-center').getTravelMemory();
-                    break;
-                case 'getTravelInvites':
-                    result = await require('../services/activity-center').getTravelInvites();
-                    break;
-                case 'getTravelMap':
-                    result = await require('../services/activity-center').getTravelMap();
-                    break;
-                case 'getTravelDiaries':
-                    result = await require('../services/activity-center').getTravelDiaries();
-                    break;
-                case 'getTravelPass':
-                    result = await require('../services/activity-center').getTravelPass();
-                    break;
-                case 'claimTravelPass':
-                    result = await require('../services/activity-center').claimTravelPass();
-                    break;
-                case 'placeTravelItem':
-                    result = await require('../services/activity-center').placeTravelItem(undefined, args[0]);
-                    break;
-                case 'sendTravelInvite':
-                    result = await require('../services/activity-center').sendTravelInvite(undefined, args[0]);
-                    break;
-                case 'claimTravelInitialItem':
-                    result = await require('../services/activity-center').claimTravelInitialItem();
-                    break;
-                case 'claimTravelLetter':
-                    result = await require('../services/activity-center').claimTravelLetter();
-                    break;
-                case 'claimTravelSettle':
-                    result = await require('../services/activity-center').claimTravelSettle();
-                    break;
-                case 'buyTravelFood':
-                    result = await require('../services/activity-center').buyTravelFood(undefined, args[0], args[1]);
-                    break;
-                case 'withdrawTravelDog':
-                    result = await require('../services/activity-center').withdrawTravelDog();
-                    break;
-                case 'deployTravelDog':
-                    // 服务层签名是 (accountId, dogId)，accountId 由 worker 持有，
-                    // 这里必须显式占位，否则 dogId 会被塞进 accountId 槽变成 undefined。
-                    result = await require('../services/activity-center').deployTravelDog(undefined, args[0]);
-                    break;
-                case 'unlockTravelCard':
-                    result = await require('../services/activity-center').unlockTravelCard(undefined, args[0]);
-                    break;
-                case 'getTravelCardHolders':
-                    result = await require('../services/activity-center').getTravelCardHolders(args[0]);
-                    break;
-                case 'claimQixiBridgeRewards':
-                    result = await require('../services/activity-center').claimQixiBridgeRewards();
-                    break;
                 case 'redeemGiftCode':
                     result = await require('../services/giftcode').redeemGiftCode(args[0]);
-                    break;
-                case 'giftQixiSachet':
-                    result = await require('../services/activity-center').giftQixiSachet(args[0], args[1]);
-                    break;
-                case 'exchangeWeatherCollectorBottle':
-                    result = await require('../services/activity-center').exchangeWeatherCollectorBottle();
-                    break;
-                case 'getWeatherFriends':
-                    result = await require('../services/activity-center').getWeatherFriends();
-                    break;
-                case 'scanWeatherFriends':
-                    result = await require('../services/activity-center').scanWeatherFriends(args[0]);
-                    break;
-                case 'useWeatherCollectorBottle':
-                    result = await require('../services/activity-center').useWeatherCollectorBottle(args[0]);
-                    break;
-                case 'useWeatherSummonBottle':
-                    result = await require('../services/activity-center').useWeatherSummonBottle();
-                    break;
-                case 'useWeatherFrogBottle':
-                    result = await require('../services/activity-center').useWeatherFrogBottle(args[0]);
-                    break;
-                case 'useWeatherCloudBottle':
-                    result = await require('../services/activity-center').useWeatherCloudBottle(args[0], args[1]);
-                    break;
-                case 'advanceWeatherResearch':
-                    result = await require('../services/activity-center').advanceWeatherResearch(args[0]);
                     break;
                 case 'getAutumnActivity':
                     result = await require('../services/autumn-activities').getAutumnActivity(args[0]);
@@ -1388,44 +1235,20 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'operateAutumnActivity':
                     result = await require('../services/autumn-activities').operateAutumnActivity(args[0], args[1], args[2]);
                     break;
-                case 'getCurrentYishuHuanfuActivity':
-                    result = await require('../services/activity-center').getCurrentYishuHuanfuActivity();
-                    break;
-                case 'queryYishuHuanfuCatalog':
-                    result = await require('../services/activity-center').queryYishuHuanfuCatalog();
-                    break;
-                case 'queryYishuHuanfuRecords':
-                    result = await require('../services/activity-center').queryYishuHuanfuRecords();
-                    break;
-                case 'claimYishuHuanfuCommission':
-                    result = await require('../services/activity-center').claimYishuHuanfuCommission();
-                    break;
-                case 'claimYishuHuanfuSeeds':
-                    result = await require('../services/activity-center').claimYishuHuanfuSeeds();
-                    break;
-                case 'sellYishuHuanfuSweetPotato':
-                    result = await require('../services/activity-center').sellYishuHuanfuSweetPotato(args[0], args[1]);
-                    break;
-                case 'queryYishuHuanfuShop':
-                    result = await require('../services/activity-center').queryYishuHuanfuShop(args[0]);
-                    break;
-                case 'scanYishuHuanfuFriendShops':
-                    result = await require('../services/activity-center').scanYishuHuanfuFriendShops(args[0]);
-                    break;
-                case 'exchangeYishuHuanfuGoods':
-                    result = await require('../services/activity-center').exchangeYishuHuanfuGoods(args[0], args[1]);
-                    break;
-                case 'refreshYishuHuanfuQuote':
-                    result = await require('../services/activity-center').refreshYishuHuanfuQuote();
-                    break;
-                case 'shareYishuHuanfuShop':
-                    result = await require('../services/activity-center').shareYishuHuanfuShop();
-                    break;
                 case 'getPropsShop':
                     result = await require('../services/commerce').getPropsShop();
                     break;
                 case 'purchaseProps':
                     result = await require('../services/commerce').purchaseProps(args[0], args[1], args[2]);
+                    break;
+                case 'getStyleShop':
+                    result = await require('../services/commerce').getStyleShop(args[0]);
+                    break;
+                case 'equipStyleSkin':
+                    result = await require('../services/commerce').equipStyleSkin(args[0], args[1]);
+                    break;
+                case 'purchaseStyleGoods':
+                    result = await require('../services/commerce').purchaseStyleGoods(args[0], args[1], args[2], args[3]);
                     break;
                 case 'getMallCatalog':
                     result = await require('../services/commerce').getMallCatalog(args[0], args[1]);
@@ -1446,7 +1269,7 @@ async function handleApiCall(msg: any): Promise<void> {
                     error = 'Unknown method';
                 }
             };
-            if (PARALLEL_PANEL_READS.has(method)) {
+            if (activity ? activity.parallel : PARALLEL_PANEL_READS.has(method)) {
                 result = await runPanelRead(JSON.stringify([method, args]), async () => {
                     await dispatch();
                     return result;
@@ -1514,7 +1337,8 @@ async function getDailyGiftOverview(propagateErrors: boolean = false): Promise<a
                 result: email.result,
                 lastError: email.lastError,
             },
-            { key: 'mall_free_gifts', label: '商城免费礼包', enabled: true, doneToday: !!free.doneToday, lastAt: Number(free.lastClaimAt || 0) },
+            { key: 'mall_free_gifts', label: '商城免费礼包', enabled: true, doneToday: !!free.doneToday,
+                lastAt: Number(free.lastClaimAt || free.lastCheckAt || 0), result: free.result, lastError: free.lastError },
             {
                 key: 'daily_share',
                 label: '分享礼包',

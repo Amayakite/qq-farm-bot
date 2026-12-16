@@ -18,6 +18,16 @@ const API_CALL_TIMEOUTS_MS: Record<string, number> = {
     scanWeatherFriends: 60000,
     getWeatherFriends: 30000,
     clearRanchIllustratedNew: 40000,
+    // 这些操作依次读取多份进度或写入后回读，避免在正常响应到达前误报失败。
+    getFriendRecallActivity: 22000,
+    operateFriendRecallActivity: 22000,
+    claimTravelPass: 22000,
+    getTravelTrip: 22000,
+    getTravelMemory: 22000,
+    placeTravelItem: 22000,
+    getStyleShop: 23000,
+    equipStyleSkin: 23000,
+    purchaseStyleGoods: 26000,
 };
 
 interface WorkerManagerOptions {

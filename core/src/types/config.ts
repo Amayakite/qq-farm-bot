@@ -55,6 +55,7 @@ export interface AutomationConfig extends RanchAutomationConfig {
   close_friend_auto_gids: string[];
   close_friend_auto_place_item: boolean;
   close_friend_auto_claim_reward: boolean;
+  friend_recall_auto_claim: boolean;
   travel_auto_enabled: boolean;
   travel_auto_claim_letter: boolean;
   travel_auto_claim_settle: boolean;
@@ -65,6 +66,14 @@ export interface AutomationConfig extends RanchAutomationConfig {
   travel_auto_buy_allow_coupon: boolean;
   travel_auto_buy_allow_diamond: boolean;
   travel_auto_guard_swap: boolean;
+  travel_auto_claim_initial: boolean;
+  travel_auto_claim_card: boolean;
+  travel_auto_claim_book_progress: boolean;
+  travel_auto_activate_collection: boolean;
+  travel_auto_invite: boolean;
+  travel_auto_invite_uids: string[];
+  travel_auto_accept_invite: boolean;
+  travel_auto_accept_uids: string[];
   // 以薯换福（2026-11-25 ~ 2026-12-09）：会改状态的动作默认关闭，由用户主动开启。
   yishu_claim_seed: boolean;
   yishu_share: boolean;

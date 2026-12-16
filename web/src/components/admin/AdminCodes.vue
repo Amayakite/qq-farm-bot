@@ -143,11 +143,15 @@ async function loadCodes(targetPage = page.value) {
     if (!data?.ok)
       throw new Error(getApiErrorMessage(data, '激活码加载失败'))
     if (sequence === listSequence) {
-      records.value = data.data.items
-      total.value = data.data.total
-      totalAll.value = data.data.totalAll
-      page.value = data.data.page
-      batchCounts.value = data.data.batch
+      const list = data.data
+      const rows = list?.items ?? list?.codes
+      if (!Array.isArray(rows))
+        throw new Error('未能读取激活码列表，请刷新重试')
+      records.value = rows
+      total.value = list.total ?? rows.length
+      totalAll.value = list.totalAll ?? total.value
+      page.value = list.page ?? targetPage
+      batchCounts.value = { unused: list.batch?.unused ?? 0, revocable: list.batch?.revocable ?? 0 }
       const updated = records.value.find(record => record.id === selected.value?.id)
       if (updated)
         selected.value = updated
@@ -431,7 +435,10 @@ watch(() => route.query.issue, (issue) => {
   if (issue !== 'new' && issue !== 'renew')
     return
   const { issue: _issue, target, ...query } = route.query
-  startIssue(issue === 'renew' && typeof target === 'string' ? target : '')
+  if (issue === 'renew' && (typeof target !== 'string' || !tenantNames.value.has(target)))
+    toast.error('未找到续费用户，请返回租户列表重新选择')
+  else
+    startIssue(issue === 'renew' ? String(target) : '')
   void router.replace({ query })
 }, { immediate: true })
 onMounted(() => loadCodes())

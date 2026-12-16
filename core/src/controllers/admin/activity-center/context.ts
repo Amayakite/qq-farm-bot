@@ -17,8 +17,5 @@ export function createActivityRouteContext(app: Application, ctx: AdminContext):
             return handleActivityApiError(res, error);
         }
     };
-    const mountGet = (path: string, providerMethod: string): void => {
-        app.get(path, withAccount((accountId: string) => ctx.provider[providerMethod](accountId)));
-    };
-    return { app, ctx, withAccount, mountGet };
+    return { app, withAccount };
 }

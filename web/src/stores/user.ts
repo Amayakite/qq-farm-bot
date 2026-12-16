@@ -149,8 +149,11 @@ export const useUserStore = defineStore('user', () => {
   }
 
   async function fetchUserInfo() {
+    const session = token.value
     try {
       const res = await api.get('/api/user/me')
+      if (session !== token.value)
+        return { ok: false }
       if (res.data.ok)
         userInfo.value = res.data.data
       return res.data

@@ -101,6 +101,16 @@ function mountCommerceRoutes(app: Application, ctx: AdminContext): void {
         ctx.provider.purchaseProps(accountId, req.body?.goodsId, req.body?.count, req.body?.expectedOffer)
     )));
 
+    app.get('/api/style-shop', withAccount((accountId: string, req: Request) => (
+        ctx.provider.getStyleShop(accountId, req.query.kind)
+    )));
+    app.post('/api/style-shop/equip', withAccount((accountId: string, req: Request) => (
+        ctx.provider.equipStyleSkin(accountId, req.body?.skinId, req.body?.slotType)
+    )));
+    app.post('/api/style-shop/purchase', withAccount((accountId: string, req: Request) => (
+        ctx.provider.purchaseStyleGoods(accountId, req.body?.kind, req.body?.goodsId, req.body?.count, req.body?.expectedOffer)
+    )));
+
     app.get('/api/game-mall', withAccount((accountId: string, req: Request) => (
         ctx.provider.getMallCatalog(accountId, req.query.slotType, req.query.subSlotType)
     )));

@@ -4,6 +4,8 @@ import { NButton } from 'naive-ui/es/button'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
+defineOptions({ inheritAttrs: false })
+
 const props = defineProps<{
   variant?: 'primary' | 'secondary' | 'danger' | 'success' | 'ghost' | 'outline' | 'text'
   size?: 'sm' | 'md' | 'lg'
@@ -38,24 +40,27 @@ const naiveType = computed<ButtonProps['type']>(() => {
 })
 
 function handleClick(event: MouseEvent) {
-  if (!props.disabled && !props.loading)
-    emit('click', event)
+  if (props.disabled || props.loading) {
+    event.preventDefault()
+    return
+  }
+  emit('click', event)
 }
 
 function handleRouterClick(event: MouseEvent, navigate: (event?: MouseEvent) => void) {
-  if (props.disabled || props.loading)
-    return
-  emit('click', event)
-  navigate(event)
+  handleClick(event)
+  if (!event.defaultPrevented)
+    navigate(event)
 }
 </script>
 
 <template>
   <NButton
     v-if="!to"
+    v-bind="$attrs"
     class="base-button"
     :tag="href ? 'a' : 'button'"
-    :href="href"
+    :href="disabled || loading ? undefined : href"
     :attr-type="type || 'button'"
     :type="naiveType"
     :size="naiveSize"
@@ -75,9 +80,10 @@ function handleRouterClick(event: MouseEvent, navigate: (event?: MouseEvent) => 
   </NButton>
   <RouterLink v-else v-slot="{ href: routerHref, navigate }" :to="to" custom>
     <NButton
+      v-bind="$attrs"
       class="base-button"
       tag="a"
-      :href="routerHref"
+      :href="disabled || loading ? undefined : routerHref"
       :type="naiveType"
       :size="naiveSize"
       :loading="loading"

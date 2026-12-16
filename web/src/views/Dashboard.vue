@@ -3,9 +3,10 @@ import { useIntervalFn } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref, watch } from 'vue'
 import RunLogPanel from '@/components/RunLogPanel.vue'
-import AccountModal from '@/components/AccountModal.vue'
 import LevelForecast from '@/components/LevelForecast.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import { useAccountDialogs } from '@/composables/useAccountDialogs'
 import { getPlatformLabel, useAccountStore } from '@/stores/account'
 import { useBagStore } from '@/stores/bag'
 import { useStatusStore } from '@/stores/status'
@@ -23,7 +24,7 @@ const { currentAccountId, currentAccount } = storeToRefs(accountStore)
 const isOnline = computed(() => !!currentAccount.value?.running && status.value?.connection?.connected === true)
 const { dashboardItems } = storeToRefs(bagStore)
 const lastBagFetchAt = ref(0)
-const showAccountModal = ref(false)
+const { editAccount } = useAccountDialogs()
 const userStore = useUserStore()
 
 const displayName = computed(() => {
@@ -303,11 +304,6 @@ watch(() => status.value?.operations, (next, prev) => {
   refreshBag()
 })
 
-async function handleAccountSaved() {
-  showAccountModal.value = false
-  await accountStore.fetchAccounts()
-}
-
 onMounted(async () => {
   await refresh()
   await refreshDiamond()
@@ -326,7 +322,7 @@ useIntervalFn(updateCountdowns, 1000)
         icon="i-carbon-sprout"
       >
         <div class="flex flex-wrap justify-center gap-2">
-          <BaseButton variant="primary" size="sm" @click="showAccountModal = true">
+          <BaseButton variant="primary" size="sm" @click="editAccount()">
             添加游戏账号
           </BaseButton>
           <BaseButton variant="secondary" size="sm" :to="userStore.homePath">
@@ -335,7 +331,6 @@ useIntervalFn(updateCountdowns, 1000)
         </div>
       </EmptyState>
     </section>
-    <AccountModal :show="showAccountModal" @close="showAccountModal = false" @saved="handleAccountSaved" />
   </div>
 
   <div v-else class="page-stack flex flex-col gap-5">
@@ -439,20 +434,20 @@ useIntervalFn(updateCountdowns, 1000)
     </div>
 
     <!-- Main Content Flex -->
-    <div class="flex flex-1 flex-col items-stretch gap-6 md:flex-row">
+    <div class="flex min-w-0 flex-1 flex-col items-stretch gap-4 lg:flex-row">
       <!-- Logs (Left Column) -->
-      <div class="flex flex-1 flex-col gap-6 md:w-3/4">
+      <div class="min-w-0 flex flex-1 flex-col">
         <!-- Logs -->
-        <div class="flex flex-1 flex-col farm-card rounded-2xl bg-white p-5 shadow-md md:overflow-hidden dark:bg-gray-800">
+        <div class="flex min-w-0 flex-1 flex-col farm-card p-4 md:overflow-hidden md:p-5">
           <RunLogPanel default-module="farm" :max-logs="200" list-class="max-h-[50vh] min-h-0 flex-1" />
         </div>
       </div>
 
       <!-- Right Column Stack -->
-      <div class="min-w-0 flex flex-col gap-6 md:w-1/4 md:self-start">
+      <div class="min-w-0 flex flex-col gap-4 lg:w-72 lg:self-start">
         <!-- Next Checks -->
-        <div class="flex flex-col farm-card rounded-2xl bg-white p-6 shadow-md dark:bg-gray-800">
-          <h3 class="mb-4 flex items-center gap-2 text-lg font-display font-medium">
+        <div class="flex flex-col farm-card p-4 md:p-5">
+          <h3 class="mb-4 flex items-center gap-2 text-base font-semibold">
             <span class="i-carbon-time" /> <span>下次巡查倒计时</span>
           </h3>
           <div class="flex flex-col justify-center gap-4">
@@ -478,8 +473,8 @@ useIntervalFn(updateCountdowns, 1000)
         </div>
 
         <!-- Operations Grid -->
-        <div class="farm-card rounded-2xl bg-white p-5 shadow-md dark:bg-gray-800">
-          <h3 class="mb-3 flex items-center gap-2 text-lg font-display font-medium">
+        <div class="farm-card p-4 md:p-5">
+          <h3 class="mb-3 flex items-center gap-2 text-base font-semibold">
             <span class="i-carbon-chart-column" /> <span>今日统计</span>
           </h3>
           <EmptyState
@@ -489,11 +484,11 @@ useIntervalFn(updateCountdowns, 1000)
             description="启动账号后显示今日收获与互动统计"
             icon="i-carbon-connection-signal-off"
           />
-          <div v-else class="grid grid-cols-2 gap-2 2xl:gap-3">
+          <div v-else class="grid grid-cols-2 gap-x-5 lg:grid-cols-1">
             <div
               v-for="(val, key) in filteredOperations"
               :key="key"
-              class="flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 transition-transform hover:scale-105 dark:bg-gray-700/30"
+              class="flex items-center justify-between border-b border-[var(--ui-border)] py-2 last:border-b-0"
             >
               <div class="flex items-center gap-2">
                 <span class="select-none text-base 2xl:text-lg" :class="getOpIcon(key)" />
@@ -509,302 +504,7 @@ useIntervalFn(updateCountdowns, 1000)
         </div>
       </div>
     </div>
-
-    <AccountModal :show="showAccountModal" @close="showAccountModal = false" @saved="handleAccountSaved" />
   </div>
 </template>
 
-<style scoped>
-.overview-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-}
-
-@media (min-width: 768px) {
-  .overview-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .ov-account {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (min-width: 1280px) {
-  .overview-grid {
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .ov-account {
-    grid-column: auto;
-  }
-}
-
-.ov-card {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 14px;
-  padding: 20px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-surface);
-  box-shadow:
-    inset 0 1px 0 var(--glass-highlight),
-    var(--ui-shadow-sm);
-}
-
-.ov-card__title {
-  margin: 0;
-  color: var(--ui-muted);
-  font-size: 13px;
-  font-weight: var(--fw-600);
-  line-height: 1.4;
-}
-
-/* 账号 */
-.ov-account__head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.ov-avatar {
-  position: relative;
-  width: 52px;
-  height: 52px;
-  display: grid;
-  flex: none;
-  place-items: center;
-  border-radius: 16px;
-  color: var(--ui-subtle);
-  background: var(--ui-surface-soft);
-  font-size: 26px;
-}
-
-.ov-avatar img {
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  object-fit: cover;
-}
-
-.ov-avatar__dot {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 14px;
-  height: 14px;
-  border: 3px solid var(--ui-surface-strong);
-  border-radius: 999px;
-  background: var(--ui-subtle);
-}
-
-.ov-avatar.is-online .ov-avatar__dot {
-  background: #3fa765;
-}
-
-.ov-account__name-row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.ov-account__name {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ui-ink);
-  font-size: 18px;
-  font-weight: var(--fw-700);
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ov-level {
-  flex: none;
-  padding: 1px 8px;
-  border-radius: 999px;
-  color: var(--ui-blue);
-  background: var(--ui-blue-soft);
-  font-size: 12px;
-  font-weight: var(--fw-700);
-  line-height: 20px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-presence {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  margin-top: 5px;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.ov-presence__state {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 1px 9px 1px 7px;
-  border-radius: 999px;
-  font-weight: var(--fw-600);
-  line-height: 20px;
-}
-
-.ov-presence__state::before {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: currentColor;
-  content: '';
-}
-
-.ov-presence__state.is-online {
-  color: var(--ui-primary);
-  background: var(--ui-primary-soft);
-}
-
-.ov-presence__state.is-offline {
-  color: var(--ui-muted);
-  background: var(--ui-surface-soft);
-}
-
-.ov-presence__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-exp__labels {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 7px;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.ov-exp__value {
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-exp__value b {
-  margin-left: 6px;
-  color: var(--ui-ink);
-  font-weight: var(--fw-700);
-}
-
-.ov-exp__track {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--ui-surface-soft);
-}
-
-.ov-exp__bar {
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #5c9fd0, #4b86c5);
-  transition: width 0.5s ease;
-}
-
-.ov-account__foot {
-  display: grid;
-  gap: 4px;
-  margin-top: auto;
-  padding-top: 12px;
-  border-top: 1px dashed var(--ui-border-strong);
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.ov-account__foot b {
-  color: var(--ui-ink);
-  font-weight: var(--fw-600);
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-forecast {
-  margin-top: 0 !important;
-}
-
-/* 资产 / 库存数据格 */
-.ov-tiles {
-  display: grid;
-  flex: 1;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.ov-tile {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  justify-content: flex-start;
-  gap: 4px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--ui-surface-soft);
-}
-
-.ov-tile__label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow: hidden;
-  color: var(--ui-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.ov-tile__label > span {
-  flex: none;
-  font-size: 13px;
-}
-
-.ov-tile__value {
-  overflow: hidden;
-  color: var(--ui-ink);
-  font-size: 20px;
-  font-weight: var(--fw-700);
-  line-height: 1.25;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ov-tile__delta {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-tile__delta.is-up {
-  color: var(--ui-primary);
-}
-
-.ov-tile__delta.is-down {
-  color: var(--ui-danger);
-}
-
-@media (max-width: 520px) {
-  .ov-card {
-    padding: 16px;
-  }
-
-  .ov-tile {
-    padding: 10px 12px;
-  }
-
-  .ov-tile__value {
-    font-size: clamp(15px, 4.5vw, 18px);
-  }
-}
-
-</style>
+<style scoped src="@/styles/overview.css"></style>
