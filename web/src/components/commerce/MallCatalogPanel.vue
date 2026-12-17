@@ -49,7 +49,7 @@ const filters = computed<Array<{ key: FilterKey, label: string }>>(() => {
 
 const filteredGoods = computed(() => {
   const keyword = query.value.trim().toLowerCase()
-  return (mall.value?.goods || []).filter((goods) => {
+  const matches = (mall.value?.goods || []).filter((goods) => {
     const names = [goods.name, ...goods.rewards.map(item => item.name)].join(' ').toLowerCase()
     if (keyword && !names.includes(keyword) && !String(goods.id).includes(keyword))
       return false
@@ -64,7 +64,9 @@ const filteredGoods = computed(() => {
     if (filter.value === 'activity')
       return goods.isDiscounted || goods.rewards.some(item => ACTIVITY_ITEM_IDS.has(Number(item.id)))
     return true
-  }).map(goods => ({ ...goods, action: getMallPurchaseAction(goods, slotType === 4 ? mall.value?.membership : null) }))
+  })
+  // 购买校验要求保留当前目录的商品引用，展示状态单独存放。
+  return matches.map(goods => ({ goods, action: getMallPurchaseAction(goods, slotType === 4 ? mall.value?.membership : null) }))
 })
 
 function formatDuration(seconds: number) {
@@ -132,18 +134,18 @@ function choose(goods: MallGoodsDto) {
 }
 
 async function purchase(count: number) {
-  if (!selected.value)
+  if (!selected.value || purchasingGoodsId.value !== null)
     return
   const goods = selected.value
   const succeeded = await commerceStore.purchaseMall(String(currentAccountId.value || ''), goods, count)
-  if (!succeeded && (!error.value || selected.value !== goods))
-    return
   if (succeeded) {
     toast.success(`购买成功：${goods.name} x${count}`)
     selected.value = null
   }
-  else {
-    toast.error(error.value || `购买失败：${goods.name}`)
+  else if (selected.value === goods) {
+    if (!error.value)
+      selected.value = null
+    toast.error(error.value || '商城信息已更新，请刷新后重新选择商品')
   }
 }
 
@@ -157,8 +159,8 @@ watch(currentAccountId, () => {
   load()
 })
 watch(mall, () => {
-  if (selected.value)
-    selected.value = mall.value?.goods.find(goods => goods.id === selected.value?.id) || null
+  // 同 ID 的新商品可能已变价，不能沿用上次的确认。
+  selected.value = null
 })
 onMounted(() => {
   load()
@@ -178,7 +180,7 @@ onUnmounted(() => {
       :status-tone="slotType === 4 && mall?.membership?.isSvip ? 'violet' : 'muted'"
       :currencies="currencies"
       :loading="mallLoading"
-      :disabled="!currentAccountId"
+      :disabled="!currentAccountId || purchasingGoodsId !== null"
       refresh-label="刷新商城"
       @refresh="load"
     />
@@ -222,10 +224,10 @@ onUnmounted(() => {
 
     <section v-else class="goods-grid" aria-live="polite">
       <article
-        v-for="goods in filteredGoods"
+        v-for="{ goods, action } in filteredGoods"
         :key="goods.id"
         class="goods-card"
-        :class="{ 'is-unavailable': !goods.action.enabled }"
+        :class="{ 'is-unavailable': !action.enabled }"
       >
         <div class="goods-card__visual">
           <CommerceItemImage :src="goods.rewards[0]?.image" :alt="goods.rewards[0]?.name || goods.name" size="md" />
@@ -267,13 +269,13 @@ onUnmounted(() => {
           </div>
           <NButton
             size="small"
-            :type="goods.action.enabled ? 'primary' : 'default'"
-            :secondary="!goods.action.enabled"
-            :title="goods.action.reason"
-            :disabled="!goods.action.enabled || purchasingGoodsId !== null"
+            :type="action.enabled ? 'primary' : 'default'"
+            :secondary="!action.enabled"
+            :title="action.reason"
+            :disabled="!action.enabled || mallLoading || purchasingGoodsId !== null"
             @click="choose(goods)"
           >
-            {{ goods.action.label }}
+            {{ action.label }}
           </NButton>
         </div>
       </article>
