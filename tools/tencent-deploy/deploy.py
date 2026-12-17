@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -245,7 +246,7 @@ def activate(meta, old, kind, payload):
             print("Could not clean up inactive web releases. Review storage manually.")
 
 
-def update(verify=False, retry=False):
+def update(verify=False, retry=False, notified=None):
     if verify:
         require(not (BASE / "ci-pending.json").exists(), "An interrupted deployment needs recovery")
     else:
@@ -255,7 +256,10 @@ def update(verify=False, retry=False):
             return
     old = (BASE / "deployed-commit").read_text().strip()
     require(gh.SHA.fullmatch(old), "Invalid deployed commit")
-    sha = gh.head()
+    # A signed push can arrive before GitHub's branch endpoint reflects it.
+    # Look up that exact workflow first. A notification can never authorize a switch.
+    use_hint = notified and notified != old and not (verify or retry)
+    sha = notified if use_hint else gh.head()
     if sha == old and not verify:
         print("Already up to date:", old)
         return
@@ -265,6 +269,9 @@ def update(verify=False, retry=False):
         return
     if not gh.workflow_passed(sha):
         require(not verify, "No successful workflow for master")
+        return
+    if use_hint and gh.head() != sha:
+        print("Notification does not match current master. Skipping", sha)
         return
     assets = gh.assets_for(sha)
     if assets is None:
@@ -302,21 +309,34 @@ def update(verify=False, retry=False):
         activate(meta, old, kind, payload)
 
 
-def check_notifications(verify=False, retry=False):
-    # systemd may merge notifications while this oneshot is busy. The file only
-    # signals a wakeup. Always resolve the actual head via the authenticated TLS API.
-    def generation():
+def notification():
+    # The receiver runs as a separate user. Never follow links or block on a
+    # pipe, and let the periodic timer resolve master independently of old events.
+    try:
+        fd = os.open(NOTIFICATION, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
-            stat = NOTIFICATION.lstat()
-            return stat.st_ino, stat.st_mtime_ns
-        except OSError:
-            return None
+            info = os.fstat(fd)
+            generation = (info.st_ino, info.st_mtime_ns)
+            if not stat.S_ISREG(info.st_mode) or not 0 <= time.time() - info.st_mtime < 90:
+                return generation, None
+            value = os.read(fd, 42)
+            if re.fullmatch(rb"[a-f0-9]{40}\n", value):
+                return generation, value[:40].decode("ascii")
+            return generation, None
+        finally:
+            os.close(fd)
+    except OSError:
+        return None, None
 
-    before = generation()
-    update(verify, retry)
-    if not verify and generation() != before:
+
+def check_notifications(verify=False, retry=False):
+    # systemd may merge multiple notifications while this oneshot is busy.
+    before, hint = notification()
+    update(verify, retry, hint)
+    after, hint = notification()
+    if not verify and after != before:
         print("Another event arrived during the update, checking master again", flush=True)
-        update()
+        update(False, False, hint)
 
 
 def main():

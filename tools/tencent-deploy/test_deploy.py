@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import tarfile
 import tempfile
 import unittest
@@ -259,6 +260,31 @@ class Deployment(unittest.TestCase):
             update.reset_mock()
             deploy.check_notifications(verify=True)
             self.assertEqual(update.call_count, 1)
+
+    def test_new_push_queries_exact_sha_before_branch_cache_catches_up(self):
+        signal = self.root / "signal"
+        signal.write_text(NEW + "\n")
+        with patch.object(deploy, "NOTIFICATION", signal), patch.object(gh, "head", return_value=OLD) as head, \
+             patch.object(gh, "workflow_passed", return_value=False) as passed, patch.object(gh, "assets_for") as assets:
+            deploy.check_notifications()
+            passed.assert_called_once_with(NEW)
+            head.assert_not_called()
+            passed.return_value = True
+            deploy.check_notifications()
+            head.assert_called_once()
+            assets.assert_not_called()
+
+    def test_periodic_check_ignores_old_or_invalid_notifications(self):
+        signal = self.root / "signal"
+        with patch.object(deploy, "NOTIFICATION", signal):
+            signal.write_text(NEW + "\n")
+            os.utime(signal, (1, 1))
+            self.assertIsNone(deploy.notification()[1])
+            signal.write_text(NEW + "/other")
+            self.assertIsNone(deploy.notification()[1])
+            signal.unlink()
+            signal.symlink_to(self.marker)
+            self.assertIsNone(deploy.notification()[1])
 
     def test_image_switch_only_replaces_business_container(self):
         image = "local/qq-farm-classic:" + NEW
