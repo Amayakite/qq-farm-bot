@@ -8,7 +8,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import deploy
 import github_release as gh
@@ -30,7 +30,9 @@ class Events(unittest.TestCase):
 
     def test_signed_push_and_workflow(self):
         self.assertEqual(self.receive("push", {"ref": "refs/heads/master", "after": NEW}), NEW)
-        self.assertEqual(self.receive("workflow_run", {"action": "completed", "workflow_run": RUN}), NEW)
+        self.assertEqual(self.receive("workflow_run", {"action": "completed", "workflow_run": RUN}), NEW + " 11")
+        for invalid in [None, -2, True, "4?branch=dev"]:
+            self.assertIsNone(self.receive("workflow_run", {"action": "completed", "workflow_run": {**RUN, "id": invalid}}))
         self.assertIsNone(self.receive("workflow_run", {"action": "in_progress", "workflow_run": RUN}))
         self.assertIsNone(self.receive("push", {"ref": "refs/heads/dev", "after": NEW}))
         self.assertIsNone(self.receive("push", {"ref": "refs/heads/master", "after": NEW,
@@ -49,6 +51,17 @@ class Events(unittest.TestCase):
         with patch.object(gh, "api", return_value={"workflow_runs": [
                 RUN, {**RUN, "run_attempt": 2, "conclusion": "cancelled"}]}):
             self.assertFalse(gh.workflow_passed(NEW))
+
+    def test_direct_run_must_match_notification_and_workflow(self):
+        with patch.object(gh, "api", return_value=RUN) as api:
+            self.assertTrue(gh.workflow_passed(NEW, 11))
+            api.assert_called_once_with("/actions/runs/11")
+            self.assertFalse(gh.workflow_passed(OLD, 11))
+            with self.assertRaises(gh.InvalidRelease):
+                gh.workflow_passed(NEW, 12)
+        for change in [{"head_branch": "old"}, {"path": "other.yml"}, {"conclusion": "failure"}]:
+            with patch.object(gh, "api", return_value={**RUN, **change}):
+                self.assertFalse(gh.workflow_passed(NEW, 11))
 
     def test_no_rewind(self):
         with patch.object(gh, "api", return_value={"status": "diverged", "merge_base_commit": {"sha": OLD}}):
@@ -261,13 +274,17 @@ class Deployment(unittest.TestCase):
             deploy.check_notifications(verify=True)
             self.assertEqual(update.call_count, 1)
 
-    def test_new_push_queries_exact_sha_before_branch_cache_catches_up(self):
+    def test_push_waits_for_exact_run_before_querying_branch(self):
         signal = self.root / "signal"
         signal.write_text(NEW + "\n")
         with patch.object(deploy, "NOTIFICATION", signal), patch.object(gh, "head", return_value=OLD) as head, \
              patch.object(gh, "workflow_passed", return_value=False) as passed, patch.object(gh, "assets_for") as assets:
             deploy.check_notifications()
-            passed.assert_called_once_with(NEW)
+            passed.assert_not_called()
+            head.assert_not_called()
+            signal.write_text(NEW + " 11\n")
+            deploy.check_notifications()
+            passed.assert_called_once_with(NEW, 11)
             head.assert_not_called()
             passed.return_value = True
             deploy.check_notifications()
@@ -285,6 +302,25 @@ class Deployment(unittest.TestCase):
             signal.unlink()
             signal.symlink_to(self.marker)
             self.assertIsNone(deploy.notification()[1])
+
+    def test_completion_checks_run_id_then_latest_attempt_before_switch(self):
+        deploy.write_json(self.root / "ci-current.json", {**META, "commit": OLD})
+        event = self.root / "event"
+        event.write_text(NEW + " 11\n")
+        for latest_success in (True, False):
+            with patch.object(deploy, "NOTIFICATION", event), patch.object(gh, "head", return_value=NEW) as head, \
+                 patch.object(gh, "workflow_passed", side_effect=[True, latest_success]) as passed, \
+                 patch.object(gh, "check_forward") as forward, patch.object(gh, "assets_for", return_value={"web.tar.gz": {}}), \
+                 patch.object(gh, "metadata", return_value=META), patch.object(gh, "download"), \
+                 patch.object(gh, "extract_web", return_value=self.dist), patch.object(deploy, "activate") as activate:
+                deploy.check_notifications()
+                self.assertEqual(passed.call_args_list, [call(NEW, 11), call(NEW)])
+                forward.assert_called_once_with(OLD, NEW)
+                self.assertEqual(head.call_count, 2)
+                if latest_success:
+                    activate.assert_called_once_with(META, OLD, "web", self.dist)
+                else:
+                    activate.assert_not_called()
 
     def test_image_switch_only_replaces_business_container(self):
         image = "local/qq-farm-classic:" + NEW

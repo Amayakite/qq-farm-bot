@@ -22,6 +22,7 @@ def notification(key, signature, event, body):
     payload = json.loads(body)
     if payload.get("repository", {}).get("full_name") != REPO:
         return None
+    run_id = None
     if event == "push" and payload.get("ref") == "refs/heads/master" and not payload.get("deleted"):
         commit = payload.get("after")
     elif event == "workflow_run" and payload.get("action") == "completed":
@@ -31,9 +32,14 @@ def notification(key, signature, event, body):
                 or run.get("event") not in ("push", "workflow_dispatch")):
             return None
         commit = run.get("head_sha")
+        run_id = run.get("id")
+        if type(run_id) is not int or not 0 < run_id < 10**19:
+            return None
     else:
         return None
-    return commit if isinstance(commit, str) and SHA.fullmatch(commit) else None
+    if not isinstance(commit, str) or not SHA.fullmatch(commit):
+        return None
+    return f"{commit} {run_id}" if run_id else commit
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -52,13 +58,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = self.rfile.read(size)
             if len(body) != size:
                 return self.send_error(400)
-            commit = notification(self.server.key, signature, event, body)
-            if commit:
+            signal = notification(self.server.key, signature, event, body)
+            if signal:
                 with tempfile.NamedTemporaryFile(dir=self.server.directory, delete=False) as f:
-                    f.write((commit + "\n").encode())
+                    f.write((signal + "\n").encode())
                 os.replace(f.name, self.server.directory / "commit")
-                print(f"Received {event} for master {commit}", flush=True)
-            self.send_response(202 if commit else 204)
+                print(f"Received {event} for master {signal}", flush=True)
+            self.send_response(202 if signal else 204)
             self.end_headers()
         except PermissionError:
             self.send_error(403)

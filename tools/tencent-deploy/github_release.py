@@ -77,9 +77,16 @@ def check_forward(old, new):
             "Non-fast-forward release: manual review required")
 
 
-def workflow_passed(commit):
-    data = api(f"/actions/workflows/farm-release.yml/runs?branch=master&head_sha={commit}&per_page=10")
-    runs = [r for r in data["workflow_runs"] if r["head_sha"] == commit
+def workflow_passed(commit, run_id=None):
+    if run_id is not None:
+        require(type(run_id) is int and run_id > 0, "Invalid workflow run")
+        run = api(f"/actions/runs/{run_id}")
+        require(run["id"] == run_id, "Unexpected workflow run")
+        candidates = [run]
+    else:
+        data = api(f"/actions/workflows/farm-release.yml/runs?branch=master&head_sha={commit}&per_page=10")
+        candidates = data["workflow_runs"]
+    runs = [r for r in candidates if r["head_sha"] == commit
             and r["head_branch"] == "master" and r["path"] == WORKFLOW
             and r["event"] in ("push", "workflow_dispatch")
             and (r.get("head_repository") or {}).get("full_name") == REPO]

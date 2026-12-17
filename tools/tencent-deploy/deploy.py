@@ -256,10 +256,16 @@ def update(verify=False, retry=False, notified=None):
             return
     old = (BASE / "deployed-commit").read_text().strip()
     require(gh.SHA.fullmatch(old), "Invalid deployed commit")
-    # A signed push can arrive before GitHub's branch endpoint reflects it.
-    # Look up that exact workflow first. A notification can never authorize a switch.
-    use_hint = notified and notified != old and not (verify or retry)
-    sha = notified if use_hint else gh.head()
+    # On push, GitHub can still serve the old branch and an empty runs list.
+    # The completion event supplies the exact run to check. The timer always
+    # has an independent lookup once the notification has aged out.
+    if notified and not (verify or retry):
+        sha, run_id = notified
+        if run_id is None:
+            print("Tracking master push, waiting for workflow completion:", sha)
+            return
+    else:
+        sha, run_id = gh.head(), None
     if sha == old and not verify:
         print("Already up to date:", old)
         return
@@ -267,10 +273,10 @@ def update(verify=False, retry=False, notified=None):
     if not verify and not retry and failed.get("target") == sha:
         print("Previous switch failed. Waiting for a new commit or --retry:", sha)
         return
-    if not gh.workflow_passed(sha):
+    if not gh.workflow_passed(sha, run_id):
         require(not verify, "No successful workflow for master")
         return
-    if use_hint and gh.head() != sha:
+    if run_id and gh.head() != sha:
         print("Notification does not match current master. Skipping", sha)
         return
     assets = gh.assets_for(sha)
@@ -319,9 +325,9 @@ def notification():
             generation = (info.st_ino, info.st_mtime_ns)
             if not stat.S_ISREG(info.st_mode) or not 0 <= time.time() - info.st_mtime < 90:
                 return generation, None
-            value = os.read(fd, 42)
-            if re.fullmatch(rb"[a-f0-9]{40}\n", value):
-                return generation, value[:40].decode("ascii")
+            match = re.fullmatch(rb"([a-f0-9]{40})(?: ([1-9][0-9]{0,18}))?\n", os.read(fd, 64))
+            if match:
+                return generation, (match[1].decode("ascii"), int(match[2]) if match[2] else None)
             return generation, None
         finally:
             os.close(fd)
