@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 from github_release import REPO, SHA, WORKFLOW
+import release_status
 
 MAX_BODY = 4 << 20
 PATH = "/_farm/github"
@@ -48,10 +49,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Never log request headers or commit messages.
 
+    def do_GET(self):
+        if self.path.partition("?")[0] not in ("/deploy", "/deploy/"):
+            return self.send_error(404)
+        body = release_status.page(REPO)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    do_HEAD = do_GET
+
     def do_POST(self):
+        if self.path != PATH:
+            return self.send_error(405)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if self.path != PATH or not 0 < size <= MAX_BODY or "Transfer-Encoding" in self.headers:
+            if not 0 < size <= MAX_BODY or "Transfer-Encoding" in self.headers:
                 return self.send_error(400)
             event = self.headers.get("X-GitHub-Event", "")
             signature = self.headers.get("X-Hub-Signature-256", "")

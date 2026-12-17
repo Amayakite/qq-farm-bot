@@ -17,9 +17,13 @@ for file in "$base/update.sh" "$base/deploy-origin" "$base/ci-pull" "$units/"qq-
     if [[ -e "$file" ]]; then cp -a "$file" "$backup/"; fi
 done
 install -d -m 700 "$base/ci-pull"
-for file in deploy.py github_release.py package_release.py; do
+install -d -m 755 /var/lib/qq-farm-release
+for file in release_status.py deploy.py github_release.py package_release.py; do
     install -m 600 "$src/$file" "$base/ci-pull/$file"
 done
+if [[ ! -f /var/lib/qq-farm-release/status.json ]]; then
+    (cd "$base/ci-pull" && python3 -EsB -c 'import release_status as s, deploy; s.marker = deploy.BASE / "deployed-commit"; s.report("paused" if (deploy.BASE / "ci-paused").exists() else "live", s.marker.read_text().strip())')
+fi
 printf '%s\n' "$1" > "$base/deploy-origin"
 cat > "$base/.update-next" <<'EOF'
 #!/bin/sh

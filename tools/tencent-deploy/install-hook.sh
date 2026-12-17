@@ -27,11 +27,17 @@ if src.count(upstream) != 1 or ('/_farm/github' in src and route not in src):
     raise SystemExit('Review existing farm route before installing')
 if route not in src:
     src = src.replace(upstream, '    request_body /_farm/github {\n        max_size 4MB\n    }\n' + route + '\n' + upstream)
+for path in ("/deploy", "/deploy/"):
+    status = f"    reverse_proxy {path} unix//config/qq-farm-hook.sock"
+    if status not in src:
+        if f" {path} " in src:
+            raise SystemExit("Review the existing status route before installing")
+        src = src.replace(upstream, status + "\n" + upstream)
 Path(sys.argv[2]).write_text(src)
 PY
 docker exec -i caddy caddy validate --config - --adapter caddyfile < "$backup/candidate" > "$backup/validate.log" 2>&1
 install -d -m 755 "$app"
-install -m 644 "$src/"{webhook,github_release,package_release}.py "$app/"
+install -m 644 "$src/"{webhook,github_release,package_release,release_status}.py "$app/"
 install -m 644 "$src/"qq-farm-hook.{service,socket} "$units/"
 systemctl daemon-reload
 systemctl enable --now qq-farm-hook.socket

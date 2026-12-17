@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from package_release import file_hashes
+import release_status as status
 
 REPO = "Amayakite/qq-farm-bot"
 WORKFLOW = ".github/workflows/farm-release.yml"
@@ -91,11 +92,19 @@ def workflow_passed(commit, run_id=None):
             and r["event"] in ("push", "workflow_dispatch")
             and (r.get("head_repository") or {}).get("full_name") == REPO]
     if not runs:
+        status.report("build", commit)
         print("Waiting for workflow registration:", commit)
         return False
     latest = max(runs, key=lambda r: (r["run_number"], r["run_attempt"]))
     print("Workflow", latest["id"], commit, latest["status"], latest["conclusion"], flush=True)
-    return latest["status"] == "completed" and latest["conclusion"] == "success"
+    if latest["status"] != "completed":
+        status.report("build", commit, latest["id"])
+        return False
+    if latest["conclusion"] != "success":
+        status.report("cancelled" if latest["conclusion"] == "cancelled" else "failed", commit, latest["id"])
+        return False
+    status.report("check", commit, latest["id"])
+    return True
 
 
 def assets_for(commit):
@@ -199,7 +208,10 @@ def ranged_download(sources, asset, tmp):
         raise TimeoutError("Range download interrupted, saved progress")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-        for count, _ in enumerate(pool.map(fetch, starts), 1):
+        futures = [pool.submit(fetch, start) for start in starts]
+        for count, future in enumerate(concurrent.futures.as_completed(futures), 1):
+            future.result()
+            status.report("download", parts=(count, len(starts)))
             if count % 10 == 0:
                 print(f"{asset['name']}: {count}/{len(starts)} ranges complete", flush=True)
     with tmp.open("xb") as target:

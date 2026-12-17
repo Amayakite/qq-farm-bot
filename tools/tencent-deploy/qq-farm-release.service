@@ -18,3 +18,4 @@ PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/opt/services/qq-farm-classic /var/lib/docker/volumes/qq-farm-classic-session-runtime/_data
+ReadWritePaths=/var/lib/qq-farm-release

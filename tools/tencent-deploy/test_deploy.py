@@ -12,6 +12,7 @@ from unittest.mock import Mock, call, patch
 
 import deploy
 import github_release as gh
+import release_status as status
 import webhook
 
 OLD, NEW = "1" * 40, "2" * 40
@@ -220,6 +221,9 @@ class Deployment(unittest.TestCase):
         self.compose = self.root / "compose.yaml"
         self.compose.write_text(self.old_compose)
         self.marker.write_text(OLD + "\n")
+        public_status = patch.multiple(status, marker=self.marker, FILE=self.root / "status.json")
+        public_status.start()
+        self.addCleanup(public_status.stop)
         self.pointer = self.runtime / "active-web.json"
         self.old_pointer = {"managedBy": deploy.OWNER, "webRoot": "/app/runtime/web-releases/before"}
         deploy.write_json(self.pointer, self.old_pointer)
@@ -242,6 +246,38 @@ class Deployment(unittest.TestCase):
         web = deploy.read_json(self.pointer)
         self.assertEqual(web["fallbackRoots"], [self.old_pointer["webRoot"]])
         self.assertEqual(deploy.current_backend(NEW), META["backend"])
+        self.assertEqual(status.snapshot()["phase"], "live")
+        self.assertEqual(status.snapshot()["live"], NEW)
+
+    def test_public_page_build_download_and_failure(self):
+        deploy.update(notified=(NEW, None))
+        self.assertIn("正在发布", status.page(gh.REPO).decode())
+        status.report("download", NEW, 123, "image", parts=(3, 7))
+        body = status.page(gh.REPO).decode()
+        for value in ("3 / 7", OLD[:9], NEW[:9], "actions/runs/123", "应用镜像和网页"):
+            self.assertIn(value, body)
+        self.assertNotIn(OLD, body)
+        with patch.object(gh, "api", return_value={**RUN, "conclusion": "failure"}):
+            deploy.update(notified=(NEW, 11))
+        self.assertIn("构建失败", status.page(gh.REPO).decode())
+        self.assertEqual(status.snapshot()["live"], OLD)
+
+    def test_status_does_not_expose_raw_values_or_stay_active_forever(self):
+        status.report("download", NEW, 11)
+        data = {**status.snapshot(), "run": "<script>", "target": "sensitive", "error": "private details"}
+        status.FILE.write_text(json.dumps(data))
+        body = status.page(gh.REPO).decode()
+        for text in ("<script>", "sensitive", "private details"):
+            self.assertNotIn(text, body)
+        status.FILE.write_text(json.dumps({**data, "updated": 1}))
+        self.assertIn("状态暂未更新", status.page(gh.REPO).decode())
+        status.FILE.write_text("invalid")
+        self.assertIn("状态暂未更新", status.page(gh.REPO).decode())
+
+    def test_missing_status_dir_does_not_block_deployment(self):
+        with patch.object(status, "FILE", self.root / "missing" / "status.json"):
+            deploy.activate(META, OLD, "web", self.dist)
+        self.assertEqual(self.marker.read_text().strip(), NEW)
 
     def test_only_inactive_owned_web_directories_are_retired(self):
         root = self.runtime / "web-releases"
@@ -337,6 +373,7 @@ class Deployment(unittest.TestCase):
             deploy.activate(META, OLD, "web", self.dist)
         self.assertEqual(deploy.read_json(self.pointer), self.old_pointer)
         self.assertEqual(self.marker.read_text().strip(), OLD)
+        self.assertEqual(status.snapshot()["phase"], "reverted")
         with patch.object(gh, "head", return_value=NEW), patch.object(gh, "workflow_passed") as called:
             deploy.update()
             called.assert_not_called()

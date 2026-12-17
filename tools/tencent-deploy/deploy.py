@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import github_release as gh
+import release_status as status
 from github_release import require
 from package_release import backend_key
 
@@ -161,9 +162,11 @@ def recover():
     marker = BASE / "deployed-commit"
     if marker.read_text().strip() == txn["target"]:
         pending.unlink()  # Marker committed only after all checks passed.
+        status.report("live", txn["target"])
         return
     require(marker.read_bytes() == (backup / "deployed-commit").read_bytes(), "Deployment marker changed")
     print("Restoring previous deployment", flush=True)
+    status.report("rollback", txn["target"])
     restore(backup, "active-web.json", RUNTIME / "active-web.json")
     restore(backup, "ci-current.json", BASE / "ci-current.json")
     if txn["kind"] == "image":
@@ -173,6 +176,7 @@ def recover():
     # Never replay a failed switch every few minutes, and never replace live account data.
     write_json(BASE / "ci-failed.json", txn)
     pending.unlink()
+    status.report("reverted", txn["target"])
     print("Previous deployment healthy. A newer commit or --retry can resume.", flush=True)
 
 
@@ -200,7 +204,10 @@ def activate(meta, old, kind, payload):
     sha = meta["commit"]
     if kind == "image":
         candidate = compose_for(payload)
-        require(auth_idle(), "QR login in progress, deferring update")
+        if not auth_idle():
+            status.report("busy", sha)
+            raise gh.InvalidRelease("QR login in progress, deferring update")
+    status.report("backup", sha, kind=kind)
     name = f"ci-{sha}-{time.time_ns()}"
     backup = release_dir(name)
     backup.mkdir(mode=0o700)
@@ -221,15 +228,18 @@ def activate(meta, old, kind, payload):
     write_json(pending, txn)
     try:
         if kind == "web":
+            status.report("switch", sha)
             write_json(pointer, web)
         else:
             run(*COMPOSE, "stop", "-t", "55", APP)
             for directory, filename in [(DATA, "data.tar.gz"), (LOGS, "logs.tar.gz")]:
                 run("tar", "-C", str(directory), "-czf", str(backup / filename), ".", timeout=240)
+            status.report("switch", sha)
             atomic(BASE / "compose.yaml", candidate)
             run(*COMPOSE, "config", "--quiet")
             pointer.unlink(missing_ok=True)
             start_app()
+        status.report("health", sha)
         health(meta["buildId"], 15 if kind == "web" else 90)
         write_json(BASE / "ci-current.json", {**meta, "kind": kind, "release": name})
         atomic(marker, (sha + "\n").encode())
@@ -238,6 +248,7 @@ def activate(meta, old, kind, payload):
         raise
     pending.unlink()
     (BASE / "ci-failed.json").unlink(missing_ok=True)
+    status.report("live", sha)
     print(f"Deployed {sha} ({kind}), web {meta['buildId']}, backup {backup}", flush=True)
     if kind == "web":
         try:
@@ -252,6 +263,7 @@ def update(verify=False, retry=False, notified=None):
     else:
         recover()
         if (BASE / "ci-paused").exists():
+            status.report("paused")
             print("Deployment paused")
             return
     old = (BASE / "deployed-commit").read_text().strip()
@@ -262,25 +274,31 @@ def update(verify=False, retry=False, notified=None):
     if notified and not (verify or retry):
         sha, run_id = notified
         if run_id is None:
+            status.report("build" if sha != old else "live", sha)
             print("Tracking master push, waiting for workflow completion:", sha)
             return
     else:
         sha, run_id = gh.head(), None
     if sha == old and not verify:
+        status.report("live", old)
         print("Already up to date:", old)
         return
     failed = read_json(BASE / "ci-failed.json")
     if not verify and not retry and failed.get("target") == sha:
+        status.report("reverted", sha)
         print("Previous switch failed. Waiting for a new commit or --retry:", sha)
         return
+    status.report("check", sha, run_id)
     if not gh.workflow_passed(sha, run_id):
         require(not verify, "No successful workflow for master")
         return
     if run_id and gh.head() != sha:
+        status.report("skipped", sha)
         print("Notification does not match current master. Skipping", sha)
         return
     assets = gh.assets_for(sha)
     if assets is None:
+        status.report("retry", sha)
         print("Waiting for Actions to publish", sha)
         require(not verify, "Release is not published yet")
         return
@@ -296,21 +314,28 @@ def update(verify=False, retry=False, notified=None):
         kind = "web" if current_backend(old) == meta["backend"] else "image"
         print(f"Preparing {kind} update for {sha}", flush=True)
         if kind == "image" and not verify and not auth_idle():
+            status.report("busy", sha)
             print("QQ login busy, waiting for the next check")
             return
+        status.report("download", sha, kind=kind)
         if kind == "web" or verify:
             archive = gh.download(assets["web.tar.gz"], cache)
             art = gh.download(assets["activity-assets.tar.gz"], cache) if meta.get("schema") == 2 else None
+            status.report("unpack", sha)
             payload = gh.extract_web(archive, folder, meta, art)
         if kind == "image" or verify:
             image = gh.download(assets["linux-amd64.tar.gz"], cache)
+            status.report("import", sha)
             payload = prepare_image(image, meta)
         if verify:
             print(f"Release {sha} verified, planned path: {kind}. No switch requested.")
             return
         # Avoid replacing a working deployment with an intermediate build.
-        if gh.head() != sha or not gh.workflow_passed(sha) or (BASE / "ci-paused").exists():
+        if gh.head() != sha or (BASE / "ci-paused").exists():
+            status.report("paused" if (BASE / "ci-paused").exists() else "skipped", sha)
             print("Release no longer eligible. Skipping", sha)
+            return
+        if not gh.workflow_passed(sha):
             return
         activate(meta, old, kind, payload)
 
@@ -362,7 +387,14 @@ def main():
                 raise RuntimeError("An update is already running. Try again after it finishes.")
             print("An update is already running")
             return
-        check_notifications(args.verify, args.retry)
+        if not args.verify:
+            status.marker = BASE / "deployed-commit"
+        try:
+            check_notifications(args.verify, args.retry)
+        except Exception:
+            if not args.verify and status.snapshot().get("phase") not in ("reverted", "busy"):
+                status.report("recovery" if (BASE / "ci-pending.json").exists() else "retry")
+            raise
 
 
 if __name__ == "__main__":
