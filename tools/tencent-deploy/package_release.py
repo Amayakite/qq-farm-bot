@@ -37,7 +37,7 @@ def describe(commit, web, output):
     manifest = {"commit": commit, "version": version, "fileHashes": file_hashes(dist)}
     (web / "manifest.json").write_text(json.dumps(manifest, sort_keys=True))
     metadata = {
-        "schema": 1, "commit": commit, "buildId": version["buildId"],
+        "schema": 2, "commit": commit, "buildId": version["buildId"],
         "backend": backend_key(".", commit), "platform": "linux/amd64",
     }
     (output / "release.json").write_text(json.dumps(metadata, sort_keys=True))

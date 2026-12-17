@@ -188,6 +188,8 @@ bash status.sh
 
 ### Docker Compose
 
+本仓库的腾讯云实例已单独配置 [master 推送后自动发布](tools/tencent-deploy/README.md)。该实例使用 GitHub Actions 构建产物，日常发布只需推送到 `origin/master`。下列命令供其他自行构建的实例使用。
+
 ```bash
 git clone https://github.com/liyangpengs/qq-farm-bot.git
 cd qq-farm-bot

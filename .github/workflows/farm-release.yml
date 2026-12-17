@@ -60,7 +60,7 @@ jobs:
             echo 'A newer master is available, skipping this publication.'
             exit 0
           fi
-          files=(release.json web.tar.gz linux-amd64.tar.gz)
+          files=(release.json web.tar.gz activity-assets.tar.gz linux-amd64.tar.gz)
           for file in "${files[@]}"; do test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1; done
           if release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
             jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<<"$release" >/dev/null

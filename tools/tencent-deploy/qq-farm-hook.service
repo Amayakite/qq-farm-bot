@@ -1,0 +1,18 @@
+[Unit]
+Description=Verify signed GitHub events for QQ Farm
+
+[Service]
+ExecStart=/usr/bin/python3 -EsBu /usr/local/lib/qq-farm-hook/webhook.py
+DynamicUser=yes
+LoadCredential=webhook:/opt/services/qq-farm-classic/github-webhook.key
+RuntimeDirectory=qq-farm-hook
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=96M
+TasksMax=4

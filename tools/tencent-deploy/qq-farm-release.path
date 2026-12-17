@@ -1,0 +1,9 @@
+[Unit]
+Description=Wake the QQ Farm release puller on a verified GitHub event
+
+[Path]
+PathChanged=/run/qq-farm-hook/commit
+Unit=qq-farm-release.service
+
+[Install]
+WantedBy=multi-user.target

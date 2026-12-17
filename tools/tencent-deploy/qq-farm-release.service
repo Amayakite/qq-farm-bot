@@ -1,0 +1,20 @@
+[Unit]
+Description=Pull a verified QQ Farm master release
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/services/qq-farm-classic
+ExecStart=/opt/services/qq-farm-classic/update.sh
+TimeoutStartSec=35min
+UMask=0077
+Nice=10
+CPUQuota=75%
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/services/qq-farm-classic /var/lib/docker/volumes/qq-farm-classic-session-runtime/_data

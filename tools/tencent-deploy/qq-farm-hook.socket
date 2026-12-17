@@ -1,0 +1,13 @@
+[Unit]
+Description=Private socket for QQ Farm GitHub notifications
+RequiresMountsFor=/var/lib/docker/volumes/https_caddy_config/_data
+ConditionPathIsDirectory=/var/lib/docker/volumes/https_caddy_config/_data
+
+[Socket]
+ListenStream=/var/lib/docker/volumes/https_caddy_config/_data/qq-farm-hook.sock
+SocketMode=0600
+RemoveOnStop=yes
+Backlog=16
+
+[Install]
+WantedBy=sockets.target

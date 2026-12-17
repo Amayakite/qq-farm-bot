@@ -30,6 +30,9 @@ docker run --rm --network none --entrypoint node "$image" -e '
   if (!require("@qq-farm-bot/session-contract").SESSION_IPC_VERSION) process.exit(1)
 '
 python3 tools/tencent-deploy/package_release.py "$commit" "$tmp/web" "$out"
-tar -C "$tmp/web" -czf "$out/web.tar.gz" dist manifest.json
+tar -C "$tmp/web" --exclude=dist/activity-assets -czf "$out/web.tar.gz" dist manifest.json
+# Stable metadata keeps unchanged event artwork reusable across deployments.
+tar -C "$tmp/web" --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 --mode='a=rX,u+w' \
+    -cf - dist/activity-assets | gzip -n > "$out/activity-assets.tar.gz"
 docker image save "$image" | gzip -1 > "$out/linux-amd64.tar.gz"
 sha256sum "$out"/*
