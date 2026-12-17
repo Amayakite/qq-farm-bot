@@ -54,6 +54,21 @@ class Events(unittest.TestCase):
             with self.assertRaises(gh.InvalidRelease):
                 gh.check_forward(OLD, NEW)
 
+    def test_push_and_completion_revalidate_github_metadata(self):
+        with patch.object(gh, "opener") as client:
+            def github_response(obj):
+                return io.BytesIO(json.dumps(obj).encode())
+            client.return_value.open.side_effect = [
+                github_response({"ref": "refs/heads/master", "object": {"type": "commit", "sha": NEW}}),
+                github_response({"workflow_runs": [RUN]}),
+            ]
+            self.assertEqual(gh.head(), NEW)
+            self.assertTrue(gh.workflow_passed(NEW))
+            for call in client.return_value.open.call_args_list:
+                request = call.args[0]
+                self.assertTrue(request.full_url.startswith(gh.API + "/"))
+                self.assertEqual(request.get_header("Cache-control"), "no-cache")
+
 
 class Assets(unittest.TestCase):
     def setUp(self):

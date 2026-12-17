@@ -50,7 +50,9 @@ def opener(hosts=()):
 
 def api(path, missing=False):
     # Metadata never passes through a third party, including redirects.
-    request = urllib.request.Request(API + path, headers=HEADERS)
+    # GitHub's public response can be fresh in a cache for 60 seconds after
+    # a push or workflow completion. Revalidate even the pre-switch checks.
+    request = urllib.request.Request(API + path, headers={**HEADERS, "Cache-Control": "no-cache"})
     try:
         with opener().open(request, timeout=12) as r:
             return json.load(r)
