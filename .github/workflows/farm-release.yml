@@ -1,0 +1,76 @@
+name: Package farm for Tencent
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.repository == 'Amayakite/qq-farm-bot' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: farm-build-master
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Linux amd64 image and export its web assets
+        run: bash tools/tencent-deploy/build.sh "$RUNNER_TEMP/farm-release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: farm-${{ github.sha }}
+          path: ${{ runner.temp }}/farm-release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: farm-publish-master
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: farm-${{ github.sha }}
+          path: ${{ runner.temp }}/farm-release
+      - name: Publish a commit-specific prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/farm-release"
+          tag="farm-$GITHUB_SHA"
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/master" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo 'A newer master is available, skipping this publication.'
+            exit 0
+          fi
+          files=(release.json web.tar.gz linux-amd64.tar.gz)
+          for file in "${files[@]}"; do test -s "$file" && test -f "$file" && test ! -L "$file" || exit 1; done
+          if release=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null); then
+            jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<<"$release" >/dev/null
+            if [[ $(jq -r .isDraft <<<"$release") == false ]]; then
+              echo "Already published: $tag"
+              exit 0
+            fi
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" --draft=false --prerelease --latest=false
+          else
+            gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "农场部署 ${GITHUB_SHA:0:12}" --notes "master 提交 $GITHUB_SHA 的网页和 Linux amd64 镜像。"
+          fi
