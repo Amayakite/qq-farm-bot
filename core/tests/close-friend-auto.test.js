@@ -108,13 +108,13 @@ test('放道具：多个好友 × 自己有的道具，只放农场级道具且�
     const placed = [];
     const weeklyChecks = [];
     const result = await auto.runCloseFriendAutomation(
-        enabled({ close_friend_auto_gids: ['111', '222'] }),
+        enabled({ close_friend_auto_gids: ['111', '222'], close_friend_auto_firework_6001: true, close_friend_auto_firework_daily: 2 }),
         deps({
             getFriendInteractionItems: async () => ({
                 items: [
                     { itemId: '6011', name: '小兔子', targetKind: 'farm' },
                     { itemId: '301101', name: '黄金虫', targetKind: 'land' },
-                    { itemId: '6001', name: '烟花', targetKind: 'farm' },
+                    { itemId: '6001', name: '烟花', targetKind: 'farm', count: 3 },
                 ],
             }),
             fetchWeeklyIntimacy: async (gid, itemId) => {
@@ -127,6 +127,24 @@ test('放道具：多个好友 × 自己有的道具，只放农场级道具且�
     assert.equal(result.placed, 2);
     assert.deepEqual(placed, [['111', '6011'], ['222', '6011']]);
     assert.deepEqual(weeklyChecks, [['111', '6011'], ['111', '6001'], ['222', '6011'], ['222', '6001']]);
+});
+
+test('普通道具与两种烟花分别授权，烟花只放给选中好友并保留每种库存', async () => {
+    const used = [];
+    const config = enabled({ close_friend_auto_gids: ['17'], close_friend_auto_firework_daily: 2, close_friend_auto_firework_reserve: 1 });
+    const fake = deps({
+        getFriendInteractionItems: async () => ({ items: ['6001', '6002', '6011'].map(itemId =>
+            ({ itemId, count: itemId === '6002' ? 1 : 2, targetKind: 'farm' })) }),
+        placeItem: async (gid, itemId) => { used.push([gid, itemId]); return { successCount: 1 }; },
+    });
+    await auto.runCloseFriendAutomation(config, fake);
+    assert.deepEqual(used, [['17', '6011']]);
+    const fireworks = { ...config, close_friend_auto_place_item: false, close_friend_auto_claim_reward: false,
+        close_friend_auto_firework_6001: true, close_friend_auto_firework_6002: true };
+    await auto.runCloseFriendAutomation(fireworks, fake);
+    await auto.runCloseFriendAutomation({ ...fireworks, close_friend_auto_firework_daily: 0 }, fake);
+    await auto.runCloseFriendAutomation(fireworks, { ...fake, canPlaceFirework: () => false });
+    assert.deepEqual(used, [['17', '6011'], ['17', '6001']]);
 });
 
 test('放道具：无法确认额度时不消耗道具', async () => {

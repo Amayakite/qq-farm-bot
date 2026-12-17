@@ -1,4 +1,5 @@
-import type { RanchFeedStage } from '../../config/ranch-automation';
+import { available as spendableStock, feedAllowance, withRanchBudget } from './limits';
+import type { RanchAutomationConfig, RanchFeedStage } from '../../config/ranch-automation';
 import { RANCH_NEAR_HARVEST_MS } from '../../config/ranch-automation';
 export {};
 
@@ -43,6 +44,9 @@ function feedDurations(config: any): number[] {
 }
 
 function matchesFeedStage(animal: any, stage: RanchFeedStage, nowMs: number): boolean {
+    if (stage === 'infant') return animal.stage === 1;
+    if (stage === 'production') return animal.stage === 3;
+    if (stage === 'mature') return animal.stage === 4;
     if (stage === 'to_production') return animal.stage === 2;
     if (stage === 'near_harvest') {
         const remaining = Number(animal.mature_ready_at_ms) - nowMs;
@@ -73,7 +77,7 @@ function remainingUpgradeSeconds(endMs: number): number {
     return Math.max(0, Math.ceil(endMs / 1000) - getServerTimeSec());
 }
 
-async function planAction(action: string, input: any, raw: any, produceTargets?: any[], feedStage?: RanchFeedStage): Promise<any> {
+async function planAction(action: string, input: any, raw: any, produceTargets?: any[], feedStage?: RanchFeedStage, auto?: RanchAutomationConfig): Promise<any> {
     if (!ACTIONS.includes(action)) throw error('INVALID_ARGUMENT', '不支持的牧场操作');
     const plan: any = { action, label: LABELS[action], route: action, payload: {}, costItems: [], marker: null, expectedRewards: [], count: 1 };
     if (action === 'buy') {
@@ -168,28 +172,41 @@ async function planAction(action: string, input: any, raw: any, produceTargets?:
     } else if (action === 'feed') {
         const bucketType = Number(input.bucketType);
         if (![1, 2].includes(bucketType)) throw error('INVALID_ARGUMENT', '请选择有机或普通罐头');
-        const feedable = selectedAnimals(raw, input, () => true).filter(animal => animal.can_feed);
+        const housing = auto?.ranch_feed_housing;
+        const allowed = new Set(raw.cells.facilities.filter((f: any) => f.ranch && f.state === 1
+            && (!housing || housing === 'all' || f.ranch.husbandry_type === (housing === 'coop' ? 1 : 2)))
+            .map((f: any) => quantity(f.instance_id)));
+        const feedable = selectedAnimals(raw, input, () => true).filter(animal => animal.can_feed
+            && (!auto || !animal.grass_blocked && allowed.has(quantity(animal.ranch_inst_id))));
         const unused = feedable.filter(animal => bucketType === 1 || !animal.limited_can_used);
         const strategy = feedStage ?? (bucketType === 2 && input.normalStage === 'longest' ? 'longest' : 'any');
         const nowSeconds = getServerTimeSec();
-        const animals = unused.filter(animal => matchesFeedStage(animal, strategy, nowSeconds * 1000));
-        if (!animals.length) plan.message = feedable.length ? '每只动物只能使用一次普通罐头，请改用有机罐头' : '当前没有可喂养的动物';
-        if (unused.length && !animals.length) {
-            plan.message = strategy === 'longest' ? '当前没有处于最长生长阶段的可喂养动物' : '当前没有符合罐头使用时机的动物';
-        }
-        plan.payload = { targets: animalRefs(animals), bucket_type: bucketType };
-        const maxSeconds = animals.reduce((sum, animal) => {
+        const bucketId = bucketType === 1 ? 7004 : 7003;
+        const available = auto ? spendableStock(raw, bucketId) : BigInt(balance(raw.bag, bucketId).total);
+        const allowance = auto ? feedAllowance(auto, bucketId, available) : { seconds: available, limited: false };
+        const candidates = unused.filter(animal => matchesFeedStage(animal, strategy, nowSeconds * 1000));
+        const animals: any[] = [];
+        let maxSeconds = 0n;
+        for (const animal of candidates) {
             const config = animalMap.get(Number(animal.animal_id));
             if (!config) throw error('RANCH_CONFIG_UNKNOWN', '动物阶段配置尚未同步');
             const durations = feedDurations(config);
             const deadlines = [0, animal.infant_ready_at_ms, animal.grow_ready_at_ms, animal.produce_ready_at_ms, animal.mature_ready_at_ms];
             const remaining = Math.max(0, Math.ceil(Number(deadlines[animal.stage]) / 1000) - nowSeconds);
-            const upperBound = Math.max(durations[animal.stage] || 0, Math.ceil(remaining / 3600) * 3600);
+            // 有保留量时逐只选取，向上取整到分钟；费用过高的动物不阻塞其他栏位。
+            if (allowance.limited && !(remaining > 0)) continue;
+            const upperBound = allowance.limited ? Math.ceil(remaining / 60) * 60
+                : Math.max(durations[animal.stage] || 0, Math.ceil(remaining / 3600) * 3600);
             if (!upperBound) throw error('RANCH_PRICE_UNKNOWN', '当前阶段的罐头消耗无法确认');
-            return sum + BigInt(upperBound);
-        }, 0n);
-        const bucketId = bucketType === 1 ? 7004 : 7003;
-        const available = BigInt(balance(raw.bag, bucketId).total);
+            if (allowance.limited && maxSeconds + BigInt(upperBound) > allowance.seconds) continue;
+            animals.push(animal);
+            maxSeconds += BigInt(upperBound);
+        }
+        if (!animals.length) {
+            plan.message = !feedable.length ? '当前没有可喂养的动物' : !unused.length ? '每只动物只能使用一次普通罐头，请改用有机罐头'
+                : !candidates.length ? '当前没有符合罐头使用时机的动物' : '剩余额度或保留量不足，本轮未加速';
+        }
+        plan.payload = { targets: animalRefs(animals), bucket_type: bucketType };
         if (animals.length && available <= 0n) throw error('RANCH_BUCKET_EMPTY', `${bucketType === 1 ? '有机罐头' : '普通罐头'}不足，请先添加罐头`);
         if (animals.length) plan.costItems = [itemDto({ id: bucketId, count: available < maxSeconds ? available : maxSeconds })];
         plan.bucketId = bucketId;
@@ -352,12 +369,12 @@ function inActionScene(action: string, input: any, run: (cells: any, recipient?:
     return inScene(run);
 }
 
-async function prepareAction(action: string, input: any = {}, feedStage?: RanchFeedStage): Promise<any> {
+async function prepareAction(action: string, input: any = {}, feedStage?: RanchFeedStage, auto?: RanchAutomationConfig): Promise<any> {
     if (action === 'steal') return require('./friends').prepareSteal(input);
     if (FRIEND_INTERACTIONS.has(action)) return require('./friends').prepareInteraction(action, input);
     return inActionScene(action, input, async (cells, recipient) => {
         const raw = action === 'claimIllustrated' ? null : { ...await loadRaw(cells), recipient };
-        const plan = await planAction(action, input, raw, undefined, feedStage);
+        const plan = await planAction(action, input, raw, undefined, feedStage, auto);
         return { action, label: plan.label, costs: plan.costs, costItems: plan.costItems, rewards: plan.expectedRewards, count: plan.count,
             expected: { signature: plan.signature }, skipped: plan.count === 0, message: plan.message };
     });
@@ -385,7 +402,7 @@ function animalsInResults(ranches: any[], rows: any[]): any[] {
     return ranches.flatMap(ranch => ranch.animals.filter((animal: any) => ids.has(`${quantity(ranch.ranch_inst_id)}:${animal.animal_inst_id}`)));
 }
 
-async function operate(action: string, input: any = {}, feedStage?: RanchFeedStage): Promise<any> {
+async function operate(action: string, input: any = {}, feedStage?: RanchFeedStage, auto?: RanchAutomationConfig): Promise<any> {
     if (FRIEND_INTERACTIONS.has(action)) return require('./friends').interact(action, input);
     if (action === 'acknowledge') return inScene(async () => {
         reservations.forCurrentAccount().acknowledge(String(input.id));
@@ -396,14 +413,14 @@ async function operate(action: string, input: any = {}, feedStage?: RanchFeedSta
 
     async function run(action: string, input: any, before: any, produceTargets?: any[]): Promise<any> {
         const direct = input.direct === true && input.expected === undefined && DIRECT_ACTIONS.has(action);
-        const plan = await planAction(action, input, before, produceTargets, feedStage);
+        const plan = await planAction(action, input, before, produceTargets, feedStage, auto);
         if (plan.count === 0) return { status: 'skipped', snapshot: snapshot(before), costs: [], rewards: [], notice: plan.message };
         if (!direct && input.expected?.signature !== plan.signature) throw error('RANCH_OFFER_CHANGED', '牧场状态、商品或费用已变化，请重新确认');
         let after: any = null;
         let fedResults: any[] = [];
         const target = before.recipient ? `ranch:addGrass:${before.recipient.gid}:${plan.payload.instance_id}`
             : `ranch:${action}:${input.goodsId || input.facilityId || input.uid || input.taskId || input.ranchId || 'all'}`;
-        const result = await reservations.forCurrentAccount().spend({ target, label: plan.label, costs: plan.costs, balances: plan.balances }, async () => {
+        const execute = () => reservations.forCurrentAccount().spend({ target, label: plan.label, costs: plan.costs, balances: plan.balances }, async () => {
             let reply: any; let rewards: any[] = []; let actualCosts = plan.costItems;
             let completed = plan.count;
             if (action === 'claimDailyShare') {
@@ -590,6 +607,7 @@ async function operate(action: string, input: any = {}, feedStage?: RanchFeedSta
                     .some(animal => animal.mutation?.mutation_type > 0) };
         });
 
+        const result: any = await withRanchBudget(auto, plan, before, input, execute);
         if (result.harvestedGiant) require('../../utils/network').networkEvents.emit('ranchBookReward', 'giant', true);
         if (!direct || action !== 'feed' || input.produceAfterFeed !== true || result.status !== 'confirmed') return result;
         if (!after) throw error('RANCH_STATE_CHANGED', '喂养已完成，未能读取栏舍状态，未发起生产');

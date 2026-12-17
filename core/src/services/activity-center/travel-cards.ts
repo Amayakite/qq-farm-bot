@@ -111,8 +111,7 @@ export function createTravelCards(deps: any) {
             if (claimed.has(target)) return done();
             let reply: any;
             try {
-                // 5 种是第 1 档，服务端要求显式写入首字段 0。
-                reply = await rpc('ClaimBookProgressReward', Buffer.from([0x08, 0, 0x10, tier]), 'ClaimBookProgressReward', true);
+                reply = await rpc('ClaimBookProgressReward', { tier, selector: 1 }, 'ClaimBookProgressReward', true);
             } catch (error: any) {
                 // 网络繁忙（1000032）不能当成已领取，否则本次会话一直隐藏可领奖励。
                 const reason = String(error?.errorMessage || error?.message || '');

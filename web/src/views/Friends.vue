@@ -479,7 +479,10 @@ function requestUseFarmInteractionItem(friend: any) {
     return
   const key = friendKey(friend?.gid)
   const name = String(friend?.name || `GID ${key}`)
-  confirmAction(`确定在 ${name} 的农场放出 1 个“${item.name}”吗？`, async () => {
+  const tip = ['6001', '6002'].includes(String(item.itemId)) ? '优先消耗即将到期的烟花，放置后由农场主点燃。' : ''
+  confirmAction(`确定在 ${name} 的农场放出 1 个“${item.name}”吗？${tip}`, async () => {
+    if (currentAccountId.value !== accountId)
+      throw new Error('账号已切换，请重新选择好友')
     const result = await friendStore.useFarmInteractionItem(accountId, key, item.itemId)
     if (!result)
       throw new Error(interactionUseError.value || `${item.name}使用失败`)
@@ -1242,7 +1245,7 @@ async function handleBatchAddKnownFriendGids() {
                 </div>
 
                 <div v-if="selectedInteractionItem?.targetKind === 'farm'" class="py-4 text-center text-gray-500">
-                  当前道具作用于好友农场整体，无需选择地块
+                  {{ ['6001', '6002'].includes(String(selectedInteractionItem.itemId)) ? '烟花放置在好友农场，由农场主点燃。优先使用即将到期的库存。' : '当前道具作用于好友农场整体，无需选择地块' }}
                 </div>
                 <div v-else-if="!friendLands[friend.gid] || friendLands[friend.gid]?.length === 0" class="py-4 text-center text-gray-500">
                   该好友当前没有可展示的土地

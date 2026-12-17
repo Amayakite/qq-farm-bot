@@ -140,15 +140,15 @@ function formatGiftProgress(gift: any) {
     <div class="personal-panel__scroll custom-scrollbar" role="region" aria-label="每日礼包与任务列表" tabindex="0">
       <div
         v-if="!hasDailyData"
-        class="rounded-xl p-6 text-center text-sm"
-        style="background: color-mix(in srgb, var(--theme-bg, #fff) 90%, var(--theme-primary, #3b82f6)); color: var(--theme-text, #6b7280); opacity: 0.7"
+        class="panel-empty-tint rounded-xl p-6 text-center text-sm"
+        style="color: var(--theme-text, #6b7280); opacity: 0.7"
       >
         {{ emptyText }}
       </div>
       <div
         v-else-if="!gifts.length"
-        class="rounded-xl p-6 text-center text-sm"
-        style="background: color-mix(in srgb, var(--theme-bg, #fff) 90%, var(--theme-primary, #3b82f6)); color: var(--theme-text, #6b7280); opacity: 0.7"
+        class="panel-empty-tint rounded-xl p-6 text-center text-sm"
+        style="color: var(--theme-text, #6b7280); opacity: 0.7"
       >
         {{ emptyText }}
       </div>

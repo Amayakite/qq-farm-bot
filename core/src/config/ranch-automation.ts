@@ -1,6 +1,6 @@
 import { animalMap, cubMap } from './ranch-animals';
 
-const RANCH_FEED_STAGES = ['any', 'longest', 'to_production', 'near_harvest'] as const;
+const RANCH_FEED_STAGES = ['any', 'longest', 'infant', 'to_production', 'production', 'mature', 'near_harvest'] as const;
 export type RanchFeedStage = typeof RANCH_FEED_STAGES[number];
 export const RANCH_NEAR_HARVEST_MS = 10 * 60_000;
 
@@ -15,16 +15,37 @@ export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_market_organic: true,
     ranch_market_organic_poop: true,
     ranch_market_organic_pinecone: true,
+    // 全商品模式独立授权，未分配预算的货币不能用于该模式。
+    ranch_market_all: false,
+    ranch_market_per_item: 1,
+    ranch_market_poop_daily: 0,
+    ranch_market_poop_reserve: 0,
+    ranch_market_pinecone_daily: 0,
+    ranch_market_pinecone_reserve: 0,
+    ranch_market_ticket_daily: 0,
+    ranch_market_ticket_reserve: 0,
     ranch_grass: true,
     ranch_grass_buy: true,
     ranch_grass_threshold_percent: 20,
     ranch_fill_cans: true,
+    ranch_fill_normal: true,
+    ranch_fill_organic: true,
+    ranch_fill_normal_daily: 0,
+    ranch_fill_organic_daily: 0,
+    ranch_fill_normal_reserve: 0,
+    ranch_fill_organic_reserve: 0,
+    ranch_feed_normal_daily: 0,
+    ranch_feed_organic_daily: 0,
+    ranch_feed_normal_reserve: 0,
+    ranch_feed_organic_reserve: 0,
+    ranch_feed_housing: 'all' as 'all' | 'coop' | 'shed',
     ranch_feed_normal: true,
     ranch_feed_normal_stage: 'longest' as RanchFeedStage,
     ranch_feed_organic: true,
     ranch_feed_organic_stage: 'near_harvest' as RanchFeedStage,
     ranch_clean: true,
     ranch_stroke: true,
+    ranch_friend_enabled: false,
     ranch_friend_steal: true,
     ranch_friend_produce: false,
     ranch_friend_clean: true,
@@ -47,6 +68,21 @@ export const RANCH_SWITCH_KEYS = Object.keys(RANCH_AUTOMATION_DEFAULTS).filter(k
 export const RANCH_ANIMAL_OPTIONS = [...animalMap.values()].filter(animal => animal.enable_flag).map(animal => ({ value: animal.id, label: animal.name, kind: animal.husbandry_type }));
 
 export function normalizeRanchSetting(key: string, value: unknown): boolean | number | string | number[] {
+    if (key === 'ranch_feed_housing') {
+        if (!['all', 'coop', 'shed'].includes(String(value))) {
+            throw Object.assign(new Error('请选择有效的加速栏舍'), { code: 'INVALID_CONFIG' });
+        }
+        return String(value);
+    }
+    if (key === 'ranch_market_per_item' || /^ranch_(market|feed|fill)_\w+_(daily|reserve)$/.test(key)) {
+        const min = key === 'ranch_market_per_item' ? 1 : 0;
+        const max = min ? 999 : 1_000_000_000;
+        const n = typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value)) ? Number(value) : NaN;
+        if (!Number.isInteger(n) || n < min || n > max) {
+            throw Object.assign(new Error(`请填写 ${min}–${max} 之间的整数`), { code: 'INVALID_CONFIG' });
+        }
+        return n;
+    }
     if (key === 'ranch_feed_normal_stage' || key === 'ranch_feed_organic_stage') {
         if (typeof value !== 'string' || !RANCH_FEED_STAGES.includes(value as RanchFeedStage)) {
             throw Object.assign(new Error('请选择有效的罐头使用时机'), { code: 'INVALID_CONFIG' });
@@ -107,6 +143,35 @@ export function migrateRanchMarketAutomation(input: Record<string, any>): Record
     return result;
 }
 
+// 只迁移存量快照。局部保存某个子项时不能顺手打开用户已关闭的总开关。
+export function migrateRanchAutomation(input: Record<string, any>): Record<string, any> {
+    const result = migrateRanchMarketAutomation(input);
+    if (result.ranch_friend_enabled === undefined) {
+        const keys = Object.values(RANCH_FRIEND_CONTROLS);
+        if (keys.some(key => typeof result[key] === 'boolean')) {
+            result.ranch_friend_enabled = keys.some(key => result[key] === true);
+        }
+    }
+    return result;
+}
+
+export const MARKET_CURRENCY = { 7002: 'poop', 1008: 'pinecone', 1007: 'ticket' } as const;
+export type MarketCurrencyId = keyof typeof MARKET_CURRENCY;
+
+export function isMarketCurrencyEnabled(input: Partial<RanchAutomationConfig>, id: MarketCurrencyId): boolean {
+    if (input.ranch_market_all === true) return input[`ranch_market_${MARKET_CURRENCY[id]}_daily`] > 0;
+    return id !== 1007 && (input[RANCH_MARKET_SWITCH_BY_CURRENCY[id]] ?? input.ranch_market_organic) === true;
+}
+
 export function isRanchMarketEnabled(input: Partial<RanchAutomationConfig>): boolean {
-    return RANCH_MARKET_SWITCH_KEYS.some(key => (input[key] ?? input.ranch_market_organic) === true);
+    return Object.keys(MARKET_CURRENCY).some(id => isMarketCurrencyEnabled(input, Number(id) as MarketCurrencyId));
+}
+
+export const RANCH_FRIEND_CONTROLS = {
+    steal: 'ranch_friend_steal', produceFriend: 'ranch_friend_produce', cleanFriend: 'ranch_friend_clean',
+    stroke: 'ranch_stroke', putMosquito: 'ranch_friend_mosquito',
+} as const;
+
+export function ranchFriendEnabled(input: Partial<RanchAutomationConfig>, action: string): boolean {
+    return input.ranch_friend_enabled === true && input[RANCH_FRIEND_CONTROLS[action]] === true;
 }

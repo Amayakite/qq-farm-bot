@@ -12,7 +12,7 @@
  *   - 单轮写操作有上限、笔间隔 800ms；失败只记日志，不重试同一笔。
  */
 
-export {};
+import { isFirework, fireworkEnabled } from './friend-fireworks';
 
 const MIN_INTERVAL_MINUTES = 5;
 const MAX_INTERVAL_MINUTES = 1440;
@@ -35,9 +35,13 @@ function intervalMinutes(automation: any): number {
     return Math.min(MAX_INTERVAL_MINUTES, Math.max(MIN_INTERVAL_MINUTES, Math.floor(raw)));
 }
 
+function anyPlacement(automation: any): boolean {
+    return automation?.close_friend_auto_place_item === true || fireworkEnabled(automation, 6001) || fireworkEnabled(automation, 6002);
+}
+
 function isEnabled(automation: any): boolean {
     return automation?.close_friend_auto_enabled === true
-        && (automation?.close_friend_auto_place_item === true || automation?.close_friend_auto_claim_reward === true);
+        && (anyPlacement(automation) || automation?.close_friend_auto_claim_reward === true);
 }
 
 function selectedGids(automation: any): string[] {
@@ -138,7 +142,7 @@ async function runCloseFriendAutomation(automation: any, deps: any): Promise<any
     }
 
     // 2) 放道具：只对选定好友、只放背包里可放置到好友农场的农场级道具。
-    if (automation.close_friend_auto_place_item === true) {
+    if (anyPlacement(automation)) {
         const gids = selectedGids(automation);
         if (gids.length === 0) {
             skipOnce(log, 'no-targets', '密友自动化未选定好友，跳过放道具');
@@ -147,7 +151,10 @@ async function runCloseFriendAutomation(automation: any, deps: any): Promise<any
             try {
                 const inventory = await getFriendInteractionItems();
                 items = (Array.isArray(inventory?.items) ? inventory.items : [])
-                    .filter((item: any) => String(item?.targetKind || '') === 'farm' && /^[1-9]\d*$/.test(String(item?.itemId ?? '')));
+                    .filter((item: any) => String(item?.targetKind || '') === 'farm' && /^[1-9]\d*$/.test(String(item?.itemId ?? '')))
+                    .filter((item: any) => isFirework(item.itemId)
+                        ? fireworkEnabled(automation, item.itemId) && Number(item.count) > (automation.close_friend_auto_firework_reserve || 0)
+                        : automation.close_friend_auto_place_item === true);
             } catch (error: any) {
                 summary.errors++;
                 cfLog(log, `互动道具库存读取失败：${error?.message || error}`, 'error', { action: 'read-items' });
@@ -158,8 +165,9 @@ async function runCloseFriendAutomation(automation: any, deps: any): Promise<any
                 if (attempts >= MAX_PLACEMENTS_PER_RUN) break;
                 for (const item of items) {
                     if (attempts >= MAX_PLACEMENTS_PER_RUN) break;
-                    attempts++;
                     const itemId = String(item.itemId);
+                    if (isFirework(itemId) && deps.canPlaceFirework && !deps.canPlaceFirework(gid, itemId)) continue;
+                    attempts++;
                     try {
                         const weekly = await fetchWeeklyIntimacy(gid, itemId);
                         if (!(Number(weekly?.remaining) > 0)) {
@@ -233,7 +241,8 @@ async function runCloseFriendTick(scheduler: any, isReady: () => boolean): Promi
             fetchWeeklyIntimacy: closeFriend.fetchWeeklyIntimacy,
             claimReward: closeFriend.claimCloseFriendReward,
             getFriendInteractionItems: items.getFriendInteractionItems,
-            placeItem: items.useFriendFarmInteractionItem,
+            canPlaceFirework: require('./friend-fireworks').canPlaceFirework,
+            placeItem: (gid: string, itemId: string) => items.useFriendFarmInteractionItem(gid, itemId, true, true),
             isInteractionLimitError: items.isInteractionLimitError,
             log,
         });

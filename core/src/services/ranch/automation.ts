@@ -1,3 +1,4 @@
+import { available as spendableStock, exchangeCount, refillCount } from './limits';
 import type { RanchAutomationConfig, RanchFeedStage } from '../../config/ranch-automation';
 import type { RanchFriend } from './friend-roster';
 import type { FriendPatrolProgress } from './friends';
@@ -5,19 +6,20 @@ import { getRanchFriendList, refreshRanchFriendStatus } from './friend-roster';
 import { postToMaster } from '../friend/gid-manager';
 export {};
 
-const { RANCH_SWITCH_KEYS, RANCH_MARKET_SWITCH_KEYS, RANCH_MARKET_SWITCH_BY_CURRENCY, RANCH_NEAR_HARVEST_MS, isRanchMarketEnabled } = require('../../config/ranch-automation');
+const { RANCH_SWITCH_KEYS, RANCH_MARKET_SWITCH_KEYS, RANCH_NEAR_HARVEST_MS, isRanchMarketEnabled,
+    RANCH_FRIEND_CONTROLS: FRIEND_CONTROLS, ranchFriendEnabled, isMarketCurrencyEnabled, RANCH_MARKET_SWITCH_BY_CURRENCY } = require('../../config/ranch-automation');
 const { getAutomation, getRanchFriendBlacklist } = require('../../models/store');
 const { inScene, isUnlocked } = require('./transport');
-const { loadRaw, isPendingShed, shedAwaitingActivation, snapshot, inventory, catalog, market, readMarketRotation, balance } = require('./state');
+const { loadRaw, isPendingShed, shedAwaitingActivation, snapshot, inventory, catalog, market, readMarketRotation } = require('./state');
 const { cubMap, quantity } = require('./model');
 const { prepareAction, operate } = require('./actions');
 const { getServerTimeSec, log, randomDelay } = require('../../utils/utils');
 const { getShopGoodsById } = require('../../config/gameConfig');
-const reservations = require('./operation-state');
 const { getAmbientSendContext, runWithSendContext } = require('./context');
 const daily = require('./daily');
 const interactions = require('./friends');
 
+let scheduleRevision = 0;
 let nextCheckAt = 0;
 let lastCycleEndAt = 0;
 let retryAt = 0;
@@ -42,6 +44,7 @@ const FRIEND_ENTRY_RETRY_MS = 30 * 60_000;
 const MARKET_EXCHANGES = [
     { currencyId: 7002, rewardPriority: [80012, 80011], minBalance: 3n },
     { currencyId: 1008, rewardPriority: [80013, 80012, 80011], minBalance: 1n },
+    { currencyId: 1007, rewardPriority: [], minBalance: 1n },
 ].map(exchange => ({ ...exchange, key: RANCH_MARKET_SWITCH_BY_CURRENCY[exchange.currencyId] }));
 type MarketRotation = { periodDay: string; roundIndex: number; startsAt: number; endsAt: number; present: boolean };
 let marketCheckPending = true;
@@ -62,17 +65,13 @@ function resetCycle(keepFriendProgress = false): void {
     cycleChanged = false;
     ownRecheckUsed = false;
 }
-const FRIEND_CONTROLS: Record<string, string> = {
-    steal: 'ranch_friend_steal', produceFriend: 'ranch_friend_produce', cleanFriend: 'ranch_friend_clean',
-    stroke: 'ranch_stroke', putMosquito: 'ranch_friend_mosquito',
-};
 const enabled = (key: string) => getAutomation()[key] === true;
 function logCanFeed(canLabel: string, message: string, result: 'skipped' | 'ok'): void {
     log('牧场', `${canLabel}：${message}`, {
         module: 'ranch', event: 'ranch_feed', result, accountId: process.env.FARM_ACCOUNT_ID,
     });
 }
-const canInteract = (action: string) => enabled(FRIEND_CONTROLS[action]) && !interactions.getInteractionQuotaResetAt(action);
+const canInteract = (action: string) => ranchFriendEnabled(getAutomation(), action) && !interactions.getInteractionQuotaResetAt(action);
 
 function wakeRanchCheck(key: string): void {
     if (enabled(key) && !cycleStartedAt && Date.now() >= retryAt) {
@@ -136,17 +135,18 @@ const due = (state: any) => !state.doneToday && Date.now() >= (state.nextCheckAt
 function getRoutineState(): any {
     if (!isUnlocked()) return { doneToday: true, nextCheckAt: Infinity };
     const auto = getAutomation();
-    const strokeReset = auto.ranch_stroke ? interactions.getInteractionQuotaResetAt('stroke') : 0;
-    const mosquitoReset = auto.ranch_friend_mosquito ? interactions.getInteractionQuotaResetAt('putMosquito') : 0;
-    const work = auto.ranch_stroke && !strokeReset || auto.ranch_friend_mosquito && !mosquitoReset
+    const strokeReset = ranchFriendEnabled(auto, 'stroke') ? interactions.getInteractionQuotaResetAt('stroke') : 0;
+    const mosquitoReset = ranchFriendEnabled(auto, 'putMosquito') ? interactions.getInteractionQuotaResetAt('putMosquito') : 0;
+    const work = Object.keys(FRIEND_CONTROLS).some(action => ranchFriendEnabled(auto, action) && !interactions.getInteractionQuotaResetAt(action))
         || RANCH_SWITCH_KEYS.some((key: string) => ![
             'ranch_task', 'ranch_illustrated', 'ranch_share', 'ranch_daily_benefit', 'ranch_activate_shed', 'ranch_grass_buy',
-            'ranch_market_organic', ...RANCH_MARKET_SWITCH_KEYS, 'ranch_stroke', 'ranch_friend_mosquito',
+            'ranch_market_organic', 'ranch_market_all', ...RANCH_MARKET_SWITCH_KEYS, 'ranch_friend_enabled', ...Object.values(FRIEND_CONTROLS),
+            'ranch_fill_normal', 'ranch_fill_organic',
         ].includes(key) && auto[key]);
     const routineDue = work || auto.ranch_activate_shed && shedCheckPending || auto.ranch_illustrated && pendingBookKinds.size > 0
         || auto.ranch_task && due(daily.getTaskRoutineState()) || auto.ranch_share && due(daily.getShareRoutineState())
         || auto.ranch_daily_benefit && due(daily.getBenefitRoutineState());
-    const pending = routineDue || isRanchMarketEnabled(auto) && marketCheckPending;
+    const pending = routineDue || isRanchMarketEnabled(auto) && (marketCheckPending || auto.ranch_market_all);
     return {
         doneToday: !pending,
         nextCheckAt: pending ? nextCheckAt : Math.min(strokeReset || Infinity, mosquitoReset || Infinity),
@@ -165,6 +165,7 @@ function selectAnimal(goods: any[], settings: RanchAutomationConfig, kind: numbe
 
 async function run(options: { farmDeadline?: () => number; canContinue?: () => boolean } = {}): Promise<void> {
     if (getRoutineState().doneToday) return;
+    const revision = scheduleRevision;
     const auto: RanchAutomationConfig = getAutomation();
     if (!cycleStartedAt) cycleStartedAt = Date.now();
     nextCheckAt = cycleStartedAt + auto.ranch_check_minutes * 60_000;
@@ -196,10 +197,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             }
             checkpoint();
             let raw = await loadRaw(cells);
-            const available = (id: number) => {
-                const funds = balance(raw.bag, id);
-                return BigInt(funds.total) - BigInt(funds.locked) - BigInt(reservations.forCurrentAccount().reserved(`item:${id}`));
-            };
+            const available = (id: number) => spendableStock(raw, id);
             let nextActionAt = Infinity;
             const updateDeadline = (reopenOwn = false) => {
                 const state = snapshot(raw);
@@ -248,7 +246,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 const feedStage: RanchFeedStage | undefined = feedStageKey ? getAutomation()[feedStageKey] : undefined;
                 const canLabel = key === 'ranch_feed_organic' ? '有机罐头'
                     : key === 'ranch_feed_normal' ? (feedStage === 'longest' ? '普通罐头（仅最长阶段）' : '普通罐头') : '';
-                const isEnabled = () => enabled(key) && (key !== 'ranch_grass_buy' || enabled('ranch_grass'))
+                const isEnabled = () => revision === scheduleRevision && enabled(key) && (key !== 'ranch_grass_buy' || enabled('ranch_grass'))
                     && (!feedStageKey || getAutomation()[feedStageKey] === feedStage);
                 if (!isEnabled()) return false;
                 const step = `${action}:${JSON.stringify(input)}${progress === undefined ? '' : `:${progress}`}`;
@@ -256,9 +254,11 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 checkpoint(action === 'exchange');
                 let label = action;
                 try {
-                    const quote = await prepareAction(action, input, feedStage);
+                    const quote = await prepareAction(action, input, feedStage, auto);
                     label = quote.label;
                     if (quote.skipped || currency && quote.costItems.some((cost: any) => cost.id !== currency)
+                        || action === 'exchange' && (quote.costItems.length !== 1 || quote.costItems[0].count !== input.totalPrice
+                            || quote.rewards[0]?.count !== input.totalReward)
                         || expectedRewardId !== undefined && (quote.rewards.length !== 1 || Number(quote.rewards[0].id) !== expectedRewardId)) {
                         if (canLabel) logCanFeed(canLabel, quote.message || '本轮未找到喂养目标', 'skipped');
                         completedSteps.add(step);
@@ -272,7 +272,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                         check: (service: string, method: string) => parent?.check(service, method) || (isEnabled() ? null
                             : Object.assign(new Error('牧场操作设置已变化'), { code: 'RANCH_AUTOMATION_DISABLED' })),
                         onSent: (service: string, method: string) => parent?.onSent(service, method),
-                    }, () => operate(action, { ...input, expected: quote.expected }, feedStage));
+                    }, () => operate(action, { ...input, expected: quote.expected }, feedStage, auto));
                     completedSteps.add(step);
                     markStep(action);
                     if (result.status === 'skipped') {
@@ -292,7 +292,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                     // 状态或余额变化交给下一次巡查重新报价；已发出但结果未知的写入由持久账本保护。
                     const canBucketFull = action === 'useCan' && error.code === 1003002
                         && /罐头容器已(?:达到上限|满)/.test(error.errorMessage ?? error.message);
-                    if (canBucketFull || ['INSUFFICIENT_BALANCE', 'RESERVE_PROTECTED', 'PENDING_CONFIRMATION', 'RANCH_OFFER_CHANGED', 'RANCH_EXCHANGE_UNAVAILABLE', 'GOODS_UNAVAILABLE', 'RANCH_STATE_CHANGED'].includes(error.code)) {
+                    if (canBucketFull || ['AUTOMATION_BUDGET', 'RANCH_CAN_UNAVAILABLE', 'RANCH_BUCKET_EMPTY', 'INSUFFICIENT_BALANCE', 'RESERVE_PROTECTED', 'PENDING_CONFIRMATION', 'RANCH_OFFER_CHANGED', 'RANCH_EXCHANGE_UNAVAILABLE', 'GOODS_UNAVAILABLE', 'RANCH_STATE_CHANGED'].includes(error.code)) {
                         if (action === 'claimIllustrated' && error.code === 'RANCH_OFFER_CHANGED') pendingBookKinds.add(input.kind);
                         completedSteps.add(step);
                         markStep(action);
@@ -314,11 +314,11 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             if (isRanchMarketEnabled(auto) && marketCheckPending) completedPhases.delete('market-organic');
             await phase('market-organic', async () => {
                 if (!isRanchMarketEnabled(getAutomation())) return;
-                const stockReady = MARKET_EXCHANGES.some(({ key, currencyId, minBalance }) => {
+                const stockReady = MARKET_EXCHANGES.some(({ currencyId, minBalance }) => {
                     const stock = available(currencyId);
-                    return enabled(key) && stock >= minBalance && stock > (lastMarketBalances.get(currencyId) ?? 0n);
+                    return isMarketCurrencyEnabled(auto, currencyId) && stock >= minBalance && stock > (lastMarketBalances.get(currencyId) ?? 0n);
                 });
-                if (!marketCheckPending && !stockReady && marketIsOpen(lastMarketRotation)) return;
+                if (!auto.ranch_market_all && !marketCheckPending && !stockReady && marketIsOpen(lastMarketRotation)) return;
                 checkpoint(true);
                 const runId = marketRunId;
                 const rawRotation = await readMarketRotation();
@@ -330,20 +330,20 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 }
                 if (current && marketIsOpen(rotation) && current.opened && current.present && sameMarketRound(current, rotation)) {
                     for (const { key, currencyId, rewardPriority } of MARKET_EXCHANGES) {
-                        if (!enabled(key)) continue;
+                        if (!isMarketCurrencyEnabled(auto, currencyId)) continue;
+                        const toggle = auto.ranch_market_all ? 'ranch_market_all' : key;
                         const goods = current.goods.filter((entry: any) => entry.available && Number(entry.price.id) === currencyId
-                            && BigInt(entry.price.count) > 0n && rewardPriority.includes(Number(entry.reward.id)));
-                        goods.sort((a: any, b: any) => rewardPriority.indexOf(Number(a.reward.id)) - rewardPriority.indexOf(Number(b.reward.id)));
+                            && (auto.ranch_market_all || rewardPriority.includes(Number(entry.reward.id))));
+                        if (!auto.ranch_market_all) goods.sort((a: any, b: any) => rewardPriority.indexOf(Number(a.reward.id)) - rewardPriority.indexOf(Number(b.reward.id)));
                         for (const good of goods) {
-                            while (enabled(key) && good.remaining !== 0 && marketIsOpen(rotation)) {
-                                const stock = available(currencyId);
-                                const count = affordable(good, Math.min(good.remaining ?? 2147483647, 2147483647));
-                                if (count < 1) break;
-                                const exchanged = await act(key, 'exchange', { goodsId: good.id, count, marketRotation: rotation },
-                                    currencyId, `${runId}:${good.id}:${stock}`, Number(good.reward.id));
-                                if (!exchanged) break;
-                                if (good.remaining !== null) good.remaining = Math.max(0, good.remaining - count);
-                            }
+                            if (!marketIsOpen(rotation) || revision !== scheduleRevision) return;
+                            const stock = available(currencyId);
+                            const count = exchangeCount(auto, good, rotation, stock);
+                            if (!count) continue;
+                            const totalPrice = String(BigInt(good.price.count) * BigInt(count));
+                            const totalReward = String(BigInt(good.reward.count) * BigInt(count));
+                            await act(toggle, 'exchange', { goodsId: good.id, count, marketRotation: rotation, totalPrice, totalReward },
+                                currencyId, `${runId}:${good.id}:${stock}`, Number(good.reward.id));
                         }
                     }
                 } else if (current) rotation = null;
@@ -465,7 +465,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             await phase('cans', async () => {
                 if (enabled('ranch_fill_cans')) {
                     for (const item of inventory(raw).filter((item: any) => item.can && !item.locked)) {
-                        const count = Number(BigInt(item.count) < available(item.id) ? BigInt(item.count) : available(item.id));
+                        const count = refillCount(auto, raw, item.uid);
                         if (count > 0) await act('ranch_fill_cans', 'useCan', { uid: item.uid, count });
                     }
                 }
@@ -518,7 +518,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                             checkpoint();
                             const friend = (pendingFriend && friends.find(row => String(row.gid) === pendingFriend?.gid)) || friends[nextFriendIndex % friends.length];
                             const gid = String(friend.gid);
-                            const canVisit = () => !getRanchFriendBlacklist(process.env.FARM_ACCOUNT_ID).includes(friend.gid);
+                            const canVisit = () => revision === scheduleRevision && getAutomation().ranch_friend_enabled === true && !getRanchFriendBlacklist(process.env.FARM_ACCOUNT_ID).includes(friend.gid);
                             if (!canVisit() || (friendRetryAt.get(friend.gid) ?? 0) > Date.now()) {
                                 pendingFriend = null;
                                 continue;
@@ -604,6 +604,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
 module.exports = {
     run, getRoutineState, selectAnimal, requestMarketCheck, noteMarketVisit, noteBookReward, noteRanchFacilities,
     resetSchedule: () => {
+        scheduleRevision++;
         requestMarketCheck();
         nextCheckAt = 0;
         lastMarketRotation = null;

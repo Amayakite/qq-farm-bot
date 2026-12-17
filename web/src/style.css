@@ -11,6 +11,10 @@ select,
   touch-action: manipulation;
 }
 
+.panel-empty-tint {
+  background: color-mix(in srgb, var(--theme-bg, #fff) 90%, var(--theme-primary, #3b82f6));
+}
+
 /* 确保 input 容器不限制文本选择 */
 input *,
 textarea * {

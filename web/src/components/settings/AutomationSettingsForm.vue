@@ -9,6 +9,7 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
 import HourInput from '@/components/ui/HourInput.vue'
 import RanchCubPriority from './RanchCubPriority.vue'
+import RanchResourceSettings from './RanchResourceSettings.vue'
 import TravelAutomationSettings from './TravelAutomationSettings.vue'
 
 export type AutomationSettingsFormModel = Pick<
@@ -100,14 +101,9 @@ const ranchSwitches = [
   ['ranch_activate_shed', '自动解锁一级棚（免费）'],
   ['ranch_upgrade', '自动升级建筑（金券）'],
   ['ranch_sell', '自动出售产物'],
-  ['ranch_market_organic_poop', '集市粑粑兑换有机化肥'],
-  ['ranch_market_organic_pinecone', '集市松果兑换有机化肥'],
   ['ranch_clean', '自动清理'],
   ['ranch_grass', '自动补充牧草'],
   ['ranch_grass_buy', '牧草不足时购买（金券）'],
-  ['ranch_fill_cans', '自动填充库存罐头'],
-  ['ranch_feed_normal', '普通罐头', 'ranch_feed_normal_stage'],
-  ['ranch_feed_organic', '有机罐头', 'ranch_feed_organic_stage'],
   ['ranch_task', '自动领取任务奖励'],
   ['ranch_illustrated', '自动领取图鉴奖励'],
   ['ranch_share', '每日分享礼包'],
@@ -124,12 +120,6 @@ const ranchStrategies = [
   { label: '按已解锁等级', value: 'level' },
   { label: '指定动物', value: 'preferred' },
   { label: '优先背包幼崽', value: 'bag_priority' },
-]
-const ranchFeedStages = [
-  { label: '可喂养时就用', value: 'any' },
-  { label: '仅最长阶段', value: 'longest' },
-  { label: '成长期 · 加速到生产期', value: 'to_production' },
-  { label: '成熟期 · 距收获 10 分钟内', value: 'near_harvest' },
 ]
 </script>
 
@@ -152,25 +142,8 @@ const ranchFeedStages = [
             </div>
           </div>
           <div v-if="panel === 'automation'" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <div
-              v-for="[key, label, stageKey] in ranchSwitches"
-              :key="key"
-              class="automation-setting-item"
-              :class="{ 'ranch-feed-setting': stageKey }"
-            >
-              <BaseSwitch v-model="settings.automation[key]" :label="stageKey ? `${label}喂养` : label" :disabled="key === 'ranch_grass_buy' && !settings.automation.ranch_grass" />
-              <BaseSelect
-                v-if="stageKey"
-                v-model="settings.automation[stageKey]"
-                :label="`${label}使用时机`"
-                :aria-label="`${label}使用时机`"
-                size="small"
-                :options="ranchFeedStages"
-                :disabled="!settings.automation[key]"
-              />
-            </div>
-            <div class="col-span-full text-xs text-gray-500 dark:text-gray-400">
-              两种兑换可独立开启；松果按 8 小时、4 小时、1 小时兑换，粑粑按 4 小时、1 小时兑换。到访或货币到账后排队，登录、重连和日常巡查时核对集市状态。
+            <div v-for="[key, label] in ranchSwitches" :key="key" class="automation-setting-item">
+              <BaseSwitch v-model="settings.automation[key]" :label="label" :disabled="key === 'ranch_grass_buy' && !settings.automation.ranch_grass" />
             </div>
             <div class="automation-setting-item">
               <BaseInput v-model.number="settings.automation.ranch_grass_threshold_percent" class="w-full" label="牧草余量不超过（%）时补充" type="number" min="1" max="100" step="1" :disabled="!settings.automation.ranch_grass" />
@@ -180,12 +153,14 @@ const ranchFeedStages = [
             </div>
           </div>
           <div v-if="panel === 'automation'" class="mt-4">
-            <h4 class="mb-2 text-sm font-bold">
-              好友互动
-            </h4>
+            <RanchResourceSettings v-model="settings.automation" />
+            <div class="mb-3 mt-4 border-t border-[var(--ui-border)] pt-4">
+              <BaseSwitch v-model="settings.automation.ranch_friend_enabled" label="自动巡查牧场好友" />
+              <p class="mt-1 text-xs text-[var(--ui-muted)]">关闭后暂停下方所有互动，保留原来的选择。</p>
+            </div>
             <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div v-for="[key, label] in ranchFriendSwitches" :key="key" class="automation-setting-item">
-                <BaseSwitch v-model="settings.automation[key]" :label="label" />
+                <BaseSwitch v-model="settings.automation[key]" :label="label" :disabled="!settings.automation.ranch_friend_enabled" />
               </div>
             </div>
           </div>
@@ -298,8 +273,19 @@ const ranchFeedStages = [
           <div v-if="settings.automation.close_friend_auto_enabled" class="mt-3 space-y-3">
             <BaseInput v-model.number="settings.automation.close_friend_auto_interval_minutes" label="检查间隔（分钟）" type="number" min="5" max="1440" />
             <BaseSwitch v-model="settings.automation.close_friend_auto_claim_reward" label="领取密友升级奖励" />
-            <BaseSwitch v-model="settings.automation.close_friend_auto_place_item" label="给选中的好友放置背包道具" />
-            <div v-if="settings.automation.close_friend_auto_place_item" class="space-y-2">
+            <BaseSwitch v-model="settings.automation.close_friend_auto_place_item" label="放置普通互动道具（不含烟花）" />
+            <div class="grid gap-2 sm:grid-cols-2">
+              <BaseSwitch v-model="settings.automation.close_friend_auto_firework_6001" label="烟花 · 玉兔望月" />
+              <BaseSwitch v-model="settings.automation.close_friend_auto_firework_6002" label="烟花 · 花好月圆" />
+            </div>
+            <div v-if="settings.automation.close_friend_auto_firework_6001 || settings.automation.close_friend_auto_firework_6002">
+              <div class="grid gap-2 sm:grid-cols-2">
+                <BaseInput v-model.number="settings.automation.close_friend_auto_firework_daily" label="烟花每日总上限（个）" type="number" min="0" max="999" />
+                <BaseInput v-model.number="settings.automation.close_friend_auto_firework_reserve" label="每种烟花保留（个）" type="number" min="0" max="999" />
+              </div>
+              <p class="mt-2 text-xs text-[var(--ui-muted)]">优先用即将到期的烟花。每日总上限为 0 时暂停。同一好友每种烟花每小时最多放置 1 个。</p>
+            </div>
+            <div v-if="settings.automation.close_friend_auto_place_item || settings.automation.close_friend_auto_firework_6001 || settings.automation.close_friend_auto_firework_6002" class="space-y-2">
               <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">会消耗已有的农场道具。没有选择好友或无法确认亲密度额度时跳过。</p>
               <button type="button" class="rounded-lg border px-3 py-1.5 text-sm" :disabled="friendsLoading" @click="loadFriendChoices">
                 {{ friendsLoading ? '读取中…' : '加载好友列表' }}
@@ -672,22 +658,6 @@ const ranchFeedStages = [
   min-width: 0;
   flex-direction: column;
   gap: 1rem;
-}
-
-.automation-setting-item {
-  display: flex;
-  min-height: 42px;
-  align-items: center;
-  padding: 9px 11px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-control);
-  background: color-mix(in srgb, var(--ui-surface-strong) 58%, transparent);
-}
-
-.ranch-feed-setting {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0.5rem;
 }
 
 @media (max-width: 1279px) {

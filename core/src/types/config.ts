@@ -54,6 +54,10 @@ export interface AutomationConfig extends RanchAutomationConfig {
   close_friend_auto_interval_minutes: number;
   close_friend_auto_gids: string[];
   close_friend_auto_place_item: boolean;
+  close_friend_auto_firework_6001: boolean;
+  close_friend_auto_firework_6002: boolean;
+  close_friend_auto_firework_daily: number;
+  close_friend_auto_firework_reserve: number;
   close_friend_auto_claim_reward: boolean;
   friend_recall_auto_claim: boolean;
   travel_auto_enabled: boolean;
@@ -70,6 +74,7 @@ export interface AutomationConfig extends RanchAutomationConfig {
   travel_auto_claim_card: boolean;
   travel_auto_claim_book_progress: boolean;
   travel_auto_activate_collection: boolean;
+  travel_auto_claim_collection_score: boolean;
   travel_auto_invite: boolean;
   travel_auto_invite_uids: string[];
   travel_auto_accept_invite: boolean;

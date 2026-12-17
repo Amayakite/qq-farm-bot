@@ -108,8 +108,7 @@ function formatTaskProgress(task: any) {
       <div class="personal-panel__scroll custom-scrollbar" role="region" aria-label="成长任务列表" tabindex="0">
         <div
           v-if="!currentAccountId"
-          class="flex flex-col items-center justify-center gap-3 rounded-xl py-8 text-center"
-          style="background: color-mix(in srgb, var(--theme-bg, #fff) 90%, var(--theme-primary, #3b82f6))"
+          class="panel-empty-tint flex flex-col items-center justify-center gap-3 rounded-xl py-8 text-center"
         >
           <div class="i-carbon-user-avatar text-3xl" style="opacity: 0.5" />
           <div>
@@ -123,8 +122,7 @@ function formatTaskProgress(task: any) {
         </div>
         <div
           v-else-if="!isConnected"
-          class="flex flex-col items-center justify-center gap-3 rounded-xl py-8 text-center"
-          style="background: color-mix(in srgb, var(--theme-bg, #fff) 90%, var(--theme-primary, #3b82f6))"
+          class="panel-empty-tint flex flex-col items-center justify-center gap-3 rounded-xl py-8 text-center"
         >
           <div class="i-carbon-connection-signal-off text-3xl" style="opacity: 0.5" />
           <div>

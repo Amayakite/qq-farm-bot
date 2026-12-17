@@ -97,6 +97,8 @@ async function readFriends() {
         <BaseSwitch v-for="[key, label] in rewards" :key="key" v-model="settings[key]" :label="label" />
       </div>
       <p v-if="settings.travel_auto_claim_card" class="travel-help">仅收取赠卡，不会送出明信片或同意好友求卡。</p>
+      <BaseSwitch v-model="settings.travel_auto_claim_collection_score" label="自动领取藏品评分奖励" />
+      <p class="travel-help">每半小时检查一次，达标后领取，无需开启点亮或出游。</p>
       <BaseSwitch v-model="settings.travel_auto_activate_collection" label="点亮新获得的川蜀文创" />
       <p class="travel-help">每件消耗 1 个对应藏品，仅点亮首星，不自动升星。</p>
     </div>

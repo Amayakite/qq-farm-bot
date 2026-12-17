@@ -1,6 +1,6 @@
 /** 特殊互动道具：库存发现、协议适配与顺序批量使用（好友农场与自己农场共用）。 */
 
-export {};
+import { fireworkConfirmed, isFirework, reserveFirework, usableFireworkStack } from './friend-fireworks';
 
 const LongModule = require('long');
 const { PlantPhase } = require('../config/config');
@@ -8,7 +8,7 @@ const { getItemById, getItemImageById } = require('../config/gameConfig');
 const { isSellConditionSatisfied } = require('../config/sell-conditions');
 const { sendMsgAsync, getUserState, GatewayError } = require('../utils/network');
 const { types } = require('../utils/proto');
-const { toNum } = require('../utils/utils');
+const { toNum, getServerTimeSec } = require('../utils/utils');
 const { getSellConditionContext } = require('./activity-windows');
 const { getAllLands } = require('./farm/api');
 const {
@@ -129,7 +129,8 @@ function isSelfLandInteractionMetadata(info: any): boolean {
 }
 
 function getStackExpireTime(stack: any): number {
-    return toNum(stack?.expire_time ?? stack?.expireTime);
+    const value = toNum(stack?.expire_time ?? stack?.expireTime);
+    return value >= 100_000_000_000 ? Math.floor(value / 1000) : value;
 }
 
 function isStackSaleConditionSatisfied(info: any, stack: any, baseContext: any): boolean {
@@ -148,6 +149,7 @@ function eligibleStacksForItem(bagItems: any[], itemId: number, info: any, baseC
             && toNum(stack?.uid) > 0
             && toNum(stack?.count) > 0
             && !stack?.locked
+            && (!isFirework(itemId) || usableFireworkStack(stack, baseContext.nowSec))
         ))
         .map((stack: any) => ({
             raw: stack,
@@ -624,13 +626,19 @@ async function performFriendInteractionItemBatch(friendGidInput: unknown, itemId
     };
 }
 
-async function performFriendFarmInteractionItem(friendGidInput: unknown, itemIdInput: unknown, propagateErrors: boolean = false): Promise<any> {
+async function performFriendFarmInteractionItem(friendGidInput: unknown, itemIdInput: unknown, automatic: boolean): Promise<any> {
     const friendGid = positiveDecimal(friendGidInput, 'INVALID_FRIEND_INTERACTION_GID', 'friendGid');
     const friendGidNumber = safePositiveNumber(friendGid, 'INVALID_FRIEND_INTERACTION_GID', 'friendGid');
     const itemId = safePositiveNumber(itemIdInput, 'INVALID_FRIEND_INTERACTION_ITEM_ID', 'itemId');
     const info = getItemById(itemId);
     if (!isFriendFarmInteractionMetadata(info)) {
         throw businessError('FRIEND_INTERACTION_ITEM_UNSUPPORTED', '该物品不是可用于好友农场的特殊互动道具');
+    }
+    const fireworks = isFirework(itemId);
+    if (automatic && fireworks) {
+        const friends = await require('./friend/visit-strategy').getFriendsList(false, 'low');
+        if (!friends.some((friend: any) => String(friend.gid) === friendGid) || friendGid === currentAccountGid())
+            throw businessError('FRIEND_INTERACTION_HOST_MISMATCH', '所选好友已不可用');
     }
     const stacks = await resolveUsableStacks(itemId, info, 1);
     const stack = currentStack(stacks);
@@ -642,7 +650,25 @@ async function performFriendFarmInteractionItem(friendGidInput: unknown, itemIdI
         if (actualGid !== '0' && actualGid !== friendGid) {
             throw businessError('FRIEND_INTERACTION_HOST_MISMATCH', '进入的好友农场与所选 GID 不一致');
         }
-        await sendFriendFarmItemUse(itemId, stack, friendGid);
+        const now = getServerTimeSec();
+        if (fireworks && !usableFireworkStack(stack.raw, now))
+            throw businessError('FRIEND_INTERACTION_ITEM_UNAVAILABLE', '该批烟花已过期，请刷新');
+        const settle = fireworks && automatic ? reserveFirework(friendGid, String(itemId),
+            stacks.reduce((count, row) => count + (usableFireworkStack(row.raw, now) ? row.remaining : 0), 0)) : null;
+        let reply: any;
+        try { reply = await sendFriendFarmItemUse(itemId, stack, friendGid); }
+        catch (error: any) {
+            if (error.name === 'GatewayError') settle?.(0n);
+            throw error;
+        }
+        if (fireworks && !fireworkConfirmed(reply, itemId, String(stack.raw.uid))) {
+            // 部分网关不带 used_items。仅回读同一批次，不能靠重发来确认结果。
+            const bag = await getBag();
+            const rows = getBagItems(bag);
+            const current = rows.find((row: any) => String(row.uid) === String(stack.raw.uid) && Number(row.id) === itemId);
+            if (!bag?.item_bag && !Array.isArray(bag?.items) || Number(current?.count ?? 0) !== stack.remaining - 1)
+                throw businessError('FIREWORK_UNCONFIRMED', '烟花放置结果待确认，请先核对背包，勿重复提交');
+        }
         const itemName = String(info.name || `物品${itemId}`);
         return {
             hostGid: friendGid,
@@ -657,7 +683,7 @@ async function performFriendFarmInteractionItem(friendGidInput: unknown, itemIdI
             successCount: 1,
             failureCount: 0,
             results: [{ landId: '', ok: true, code: '', message: `已在好友农场使用${itemName}` }],
-            items: (await getFriendInteractionItems()).items,
+            items: automatic ? [] : (await getFriendInteractionItems()).items,
             message: `已在好友农场使用 1 个${itemName}`,
         };
     } finally {
@@ -727,8 +753,8 @@ function useFriendInteractionItemBatch(friendGidInput: unknown, itemIdInput: unk
     return serializeMutation(() => performFriendInteractionItemBatch(friendGidInput, itemIdInput, landIdsInput, propagateErrors));
 }
 
-function useFriendFarmInteractionItem(friendGidInput: unknown, itemIdInput: unknown, propagateErrors: boolean = false): Promise<any> {
-    return serializeMutation(() => performFriendFarmInteractionItem(friendGidInput, itemIdInput, propagateErrors));
+function useFriendFarmInteractionItem(friendGidInput: unknown, itemIdInput: unknown, _propagateErrors = false, automatic = false): Promise<any> {
+    return serializeMutation(() => performFriendFarmInteractionItem(friendGidInput, itemIdInput, automatic));
 }
 
 function useSelfInteractionItemBatch(itemIdInput: unknown, landIdsInput: unknown, propagateErrors: boolean = false): Promise<any> {

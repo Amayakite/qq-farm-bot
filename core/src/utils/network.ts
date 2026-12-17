@@ -751,7 +751,7 @@ function handleNotify(msg: any): void {
                         } else if (delta !== 0) {
                             userState.coupon = Math.max(0, Number(userState.coupon || 0) + delta);
                         }
-                    } else if ((id === 7002 || id === 1008) && delta > 0) {
+                    } else if ((id === 7002 || id === 1008 || id === 1007) && delta > 0) {
                         // 集市货币到账后唤醒牧场例程，按最新余额和报价兑换。
                         networkEvents.emit('ranchMarketStockReady', { id, count, delta });
                     } else if (id === 1005) {

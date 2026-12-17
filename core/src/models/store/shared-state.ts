@@ -8,7 +8,7 @@ const { getDataFile, ensureDataDir } = require('../../config/runtime-paths');
 const { createConfigStorage } = require('./config-storage');
 const { storageError } = require('../../services/json-db');
 const { parseHourOfDay } = require('../../utils/hour-of-day');
-const { RANCH_AUTOMATION_DEFAULTS, normalizeRanchSetting, migrateRanchMarketAutomation } = require('../../config/ranch-automation');
+const { RANCH_AUTOMATION_DEFAULTS, normalizeRanchSetting, migrateRanchAutomation } = require('../../config/ranch-automation');
 
 const STORE_FILE: string = getDataFile('store.json');
 const ACCOUNTS_FILE: string = getDataFile('accounts.json');
@@ -88,6 +88,10 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         close_friend_auto_interval_minutes: 30,
         close_friend_auto_gids: [],
         close_friend_auto_place_item: false,
+        close_friend_auto_firework_6001: false,
+        close_friend_auto_firework_6002: false,
+        close_friend_auto_firework_daily: 1,
+        close_friend_auto_firework_reserve: 0,
         close_friend_auto_claim_reward: false,
         friend_recall_auto_claim: false,
         travel_auto_enabled: false,
@@ -104,6 +108,7 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         travel_auto_claim_card: false,
         travel_auto_claim_book_progress: false,
         travel_auto_activate_collection: false,
+        travel_auto_claim_collection_score: false,
         travel_auto_invite: false,
         travel_auto_invite_uids: [],
         travel_auto_accept_invite: false,
@@ -348,7 +353,7 @@ function normalizeIntervals(intervals: Partial<IntervalConfig> | undefined): Int
 
 function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFIG): AccountConfig {
     const srcAutomation = (base && base.automation && typeof base.automation === 'object')
-        ? migrateRanchMarketAutomation(base.automation)
+        ? migrateRanchAutomation(base.automation)
         : {} as Partial<AutomationConfig>;
     const automation: AutomationConfig = { ...DEFAULT_ACCOUNT_CONFIG.automation };
     for (const key of Object.keys(automation) as Array<keyof AutomationConfig>) {
@@ -430,7 +435,7 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
         if (src.automation.ranch_activate_shed === undefined && src.automation.ranch_upgrade === false && src.automation.ranch_buy === false) {
             cfg.automation.ranch_activate_shed = false;
         }
-        for (const [k, v] of Object.entries(migrateRanchMarketAutomation(src.automation))) {
+        for (const [k, v] of Object.entries(migrateRanchAutomation(src.automation))) {
             if (!ALLOWED_AUTOMATION_KEYS.has(k)) continue;
             if (k === 'fertilizer') {
                 cfg.automation.fertilizer = normalizeFertilizerMode(v, cfg.automation.fertilizer);
@@ -440,6 +445,11 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
             } else if (k === 'fertilizer_smart_seconds') {
                 cfg.automation.fertilizer_smart_seconds = Math.max(30, Math.min(3600, Number(v) || 300));
+            } else if (k === 'close_friend_auto_firework_daily' || k === 'close_friend_auto_firework_reserve') {
+                const n = typeof v === 'number' || (typeof v === 'string' && /^\d+$/.test(v)) ? Number(v) : NaN;
+                if (!Number.isInteger(n) || n < 0 || n > 999)
+                    throw Object.assign(new Error('烟花每日上限与库存保留应为 0–999 的整数'), { code: 'INVALID_CONFIG' });
+                cfg.automation[k] = n;
             } else if (k === 'close_friend_auto_interval_minutes') {
                 cfg.automation[k] = Math.max(5, Math.min(1440, Number.parseInt(String(v), 10) || 30));
             } else if (k === 'close_friend_auto_gids' || k === 'travel_auto_invite_uids' || k === 'travel_auto_accept_uids') {

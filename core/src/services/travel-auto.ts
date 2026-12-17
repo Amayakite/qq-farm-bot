@@ -43,6 +43,7 @@ const TRAVEL_AUTOMATION_KEYS = [
     'travel_auto_claim_card',
     'travel_auto_claim_book_progress',
     'travel_auto_activate_collection',
+    'travel_auto_claim_collection_score',
 ] as const;
 
 function isTravelAutomationEnabled(automation: any = {}): boolean {
@@ -199,7 +200,7 @@ async function runTravelAutomation(automation: any, deps: any): Promise<any> {
     };
     const memory: TravelTickMemory = deps.memory || {};
     const summary = {
-        initial: 0, letters: 0, settle: 0, pass: 0, cards: 0, bookProgress: 0, collections: 0,
+        initial: 0, letters: 0, settle: 0, pass: 0, cards: 0, bookProgress: 0, collections: 0, collectionRewards: 0,
         invited: 0, accepted: 0, bought: 0, trip: 0, guard: 0, errors: 0,
     };
     const run = async (title: string, action: string, fn: () => Promise<any>) => {
@@ -372,7 +373,8 @@ async function runTravelAutomation(automation: any, deps: any): Promise<any> {
     }
 
     // 图鉴和藏品更新较慢，复用账号 worker 内的计时器，半小时检查一次。
-    if (automation.travel_auto_claim_book_progress === true || automation.travel_auto_activate_collection === true) {
+    if (automation.travel_auto_claim_book_progress === true || automation.travel_auto_activate_collection === true
+        || automation.travel_auto_claim_collection_score === true) {
         const now = number(getServerTimeSec()) * 1000 || Date.now();
         if (!memory.collectionCheckAt || now - memory.collectionCheckAt >= COLLECT_CHECK_INTERVAL_MS) {
             memory.collectionCheckAt = now;
@@ -396,6 +398,14 @@ async function runTravelAutomation(automation: any, deps: any): Promise<any> {
                     await pause(STEP_SPACER_MS);
                 }
                 if (summary.collections) tlog(`已激活 ${summary.collections} 件川蜀文创`, 'success', { action: 'activate-collection' });
+            }
+            if (automation.travel_auto_claim_collection_score === true) {
+                // 与手动领取共用串行队列，服务内读取最新评分，未达标时不发送领取请求。
+                const result = await run('领取藏品评分奖励', 'claim-collection-score', () => deps.claimCollectionRewards());
+                if (result && !result.skipped) {
+                    summary.collectionRewards = result.claimedScores?.length || 1;
+                    tlog('已领取藏品评分奖励', 'success', { action: 'claim-collection-score' });
+                }
             }
         }
     }
@@ -657,6 +667,7 @@ async function runTravelTick(isReady: () => boolean): Promise<any> {
             claimBookProgressReward: (target: number) => service.claimBookProgressReward(undefined, target),
             getTravelActivationCandidates: () => collections.getTravelActivationCandidates(),
             activateCollection: (input: any) => collections.upgradeCollection(input),
+            claimCollectionRewards: () => collections.claimCollectionRewards(),
             getTravelInvites: () => service.getTravelInvites(),
             sendTravelInvite: (uid: string) => service.sendTravelInvite(undefined, uid),
             claimTravelInitialItem: () => service.claimTravelInitialItem(),

@@ -665,6 +665,13 @@ test('图鉴与藏品自动领取限频且互不越权，初始行囊每账号�
     assert.deepEqual(seen, ['starter', 5, 10]);
     await runTravelAutomation({ travel_auto_enabled: true, travel_auto_activate_collection: true }, { ...deps, memory: {} });
     assert.deepEqual(seen, ['starter', 5, 10, 730011]);
+    const score = { travel_auto_enabled: true, travel_auto_claim_collection_score: true };
+    const onlyScore = { ...deps, memory: {}, claimCollectionRewards: async () => { seen.push('score'); return { claimedScores: [10, 20] }; } };
+    assert.equal((await runTravelAutomation(score, onlyScore)).collectionRewards, 2);
+    assert.equal((await runTravelAutomation(score, onlyScore)).collectionRewards, 0);
+    assert.deepEqual(seen, ['starter', 5, 10, 730011, 'score']);
+    await runTravelAutomation({ ...score, travel_auto_activate_collection: true }, { ...onlyScore, memory: {} });
+    assert.deepEqual(seen.slice(-2), [730011, 'score']);
     assert.deepEqual(h.names(), []);
 });
 

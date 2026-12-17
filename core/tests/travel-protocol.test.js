@@ -1104,7 +1104,7 @@ test('图鉴按收集门槛查找从 1 起的奖励序号，回执和已领缓�
     assert.equal((await a.service.claimBookProgressReward(undefined, 10)).alreadyClaimed, true);
     assert.deepEqual((await a.service.getBookProgress()).claimable, []);
     assert.deepEqual((await b.service.getBookProgress()).claimable, [10]);
-    assert.deepEqual(a.sent.filter(row => row.method === 'ClaimBookProgressReward').map(row => row.body.toString('hex')), ['08001002']);
+    assert.deepEqual(a.sent.filter(row => row.method === 'ClaimBookProgressReward').map(row => row.body.toString('hex')), ['08021001']);
     await assert.rejects(a.service.claimBookProgressReward(undefined, 2), /档位/);
 });
 
@@ -1116,7 +1116,7 @@ test('繁忙与缺少明细的回执都不能误报图鉴已领取，且不自�
     await assert.rejects(h.service.claimBookProgressReward(undefined, 5), /繁忙/);
     assert.deepEqual((await h.service.getBookProgress()).claimable, [5, 10]);
     assert.equal((await h.service.claimBookProgressReward(undefined, 5)).unconfirmed, true);
-    assert.deepEqual(h.sent.filter(row => row.method === 'ClaimBookProgressReward').map(row => row.body.toString('hex')), ['08001001', '08001001']);
+    assert.deepEqual(h.sent.filter(row => row.method === 'ClaimBookProgressReward').map(row => row.body.toString('hex')), ['08011001', '08011001']);
 });
 
 test('好友持有数独立于可交易位，赠送和索要保留完整 int64 编号', async () => {

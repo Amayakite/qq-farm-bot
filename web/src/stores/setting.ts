@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 
-type RanchFeedStage = 'any' | 'longest' | 'to_production' | 'near_harvest'
+type RanchFeedStage = 'any' | 'longest' | 'infant' | 'to_production' | 'production' | 'mature' | 'near_harvest'
 
 export interface AutomationConfig {
   // 以薯换福（2026-11-25 ~ 2026-12-09）自动动作与节流参数。
@@ -27,13 +27,33 @@ export interface AutomationConfig {
   ranch_grass?: boolean
   ranch_grass_buy?: boolean
   ranch_grass_threshold_percent?: number
+  ranch_market_all?: boolean
+  ranch_market_per_item?: number
+  ranch_market_poop_daily?: number
+  ranch_market_poop_reserve?: number
+  ranch_market_pinecone_daily?: number
+  ranch_market_pinecone_reserve?: number
+  ranch_market_ticket_daily?: number
+  ranch_market_ticket_reserve?: number
   ranch_fill_cans?: boolean
+  ranch_fill_normal?: boolean
+  ranch_fill_organic?: boolean
+  ranch_fill_normal_daily?: number
+  ranch_fill_organic_daily?: number
+  ranch_fill_normal_reserve?: number
+  ranch_fill_organic_reserve?: number
+  ranch_feed_normal_daily?: number
+  ranch_feed_organic_daily?: number
+  ranch_feed_normal_reserve?: number
+  ranch_feed_organic_reserve?: number
+  ranch_feed_housing?: 'all' | 'coop' | 'shed'
   ranch_feed_normal?: boolean
   ranch_feed_normal_stage?: RanchFeedStage
   ranch_feed_organic?: boolean
   ranch_feed_organic_stage?: RanchFeedStage
   ranch_clean?: boolean
   ranch_stroke?: boolean
+  ranch_friend_enabled?: boolean
   ranch_friend_steal?: boolean
   ranch_friend_produce?: boolean
   ranch_friend_clean?: boolean
@@ -60,6 +80,10 @@ export interface AutomationConfig {
   close_friend_auto_interval_minutes?: number
   close_friend_auto_gids?: string[]
   close_friend_auto_place_item?: boolean
+  close_friend_auto_firework_6001?: boolean
+  close_friend_auto_firework_6002?: boolean
+  close_friend_auto_firework_daily?: number
+  close_friend_auto_firework_reserve?: number
   close_friend_auto_claim_reward?: boolean
   friend_recall_auto_claim?: boolean
   travel_auto_enabled?: boolean
@@ -76,6 +100,7 @@ export interface AutomationConfig {
   travel_auto_claim_card?: boolean
   travel_auto_claim_book_progress?: boolean
   travel_auto_activate_collection?: boolean
+  travel_auto_claim_collection_score?: boolean
   travel_auto_invite?: boolean
   travel_auto_invite_uids?: string[]
   travel_auto_accept_invite?: boolean

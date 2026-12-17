@@ -163,10 +163,10 @@ message ClearNewCardsReply {
     repeated int64 card_ids = 1;
 }
 
-// 四川图鉴进度奖励。第一档请求为 08 00 10 01，显式写入首字段 0，按 1 起始的档位序号领取。
+// 四川图鉴进度奖励。第一字段是从 1 开始的档位序号，第二字段固定为 1。
 message ClaimBookProgressRewardRequest {
-    int32 field_1 = 1;
-    int64 reward = 2;
+    int64 tier = 1;
+    int32 selector = 2;
 }
 
 message ClaimBookProgressRewardReply {
