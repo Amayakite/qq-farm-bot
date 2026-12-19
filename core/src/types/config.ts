@@ -60,6 +60,8 @@ export interface AutomationConfig extends RanchAutomationConfig {
   close_friend_auto_firework_reserve: number;
   close_friend_auto_claim_reward: boolean;
   friend_recall_auto_claim: boolean;
+  plum_auto_claim_seed: boolean;
+  plum_auto_brew_sell: boolean;
   travel_auto_enabled: boolean;
   travel_auto_claim_letter: boolean;
   travel_auto_claim_settle: boolean;

@@ -260,6 +260,17 @@ const ranchStrategies = [
         </section>
 
         <section class="farm-card rounded-2xl p-4">
+          <h4 class="mb-3 text-base font-bold">琼酿换万金</h4>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <BaseSwitch v-model="settings.automation.plum_auto_claim_seed" label="每日领取黑布林种子" />
+            <BaseSwitch v-model="settings.automation.plum_auto_brew_sell" label="自动酿造并分享出售" />
+          </div>
+          <p class="mt-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+            自动酿造每 15 分钟检查一次，会投入全部未锁定的黑布林，已有酿造也会继续到最后一轮再出售。仅在本期活动内执行，不购买种子。
+          </p>
+        </section>
+
+        <section class="farm-card rounded-2xl p-4">
           <h4 class="mb-3 text-base font-bold">故友重逢</h4>
           <BaseSwitch v-model="settings.automation.friend_recall_auto_claim" label="自动领取本人奖励" />
           <p class="mt-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">

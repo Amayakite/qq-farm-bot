@@ -1,6 +1,6 @@
 import type { ActivityWindow, SellConditionContext } from '../config/sell-conditions';
 
-export {};
+import { protectSeasonalItems } from './activity-center/seasonal';
 
 const { sendMsgAsync, networkEvents } = require('../utils/network');
 const { types } = require('../utils/proto');
@@ -121,8 +121,8 @@ async function getSellConditionContext(): Promise<SellConditionContext> {
     }
     return {
         nowSec: getServerTimeSec(),
-        activityWindows,
-        // 目录里的补充活动、复刻和兜底时间不参与背包可售判断。
+        activityWindows: protectSeasonalItems(activityWindows, getServerTimeSec()),
+        // 空时间表依然禁止条件出售。
         activityWindowsLoaded: loadedAt > 0 && activityWindows.size > 0,
     };
 }

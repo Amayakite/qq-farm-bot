@@ -38,7 +38,9 @@ export function activityPeriod(entry: Entry, now: number) {
   const { startTime, endTime } = entry
   if (activityGroup(entry, now) === 'standing')
     return isNewbie(entry) ? '新手签到、开园特权与引导奖励' : '长期开放'
-  const format = valid(startTime) && valid(endTime) && dateYear.format(startTime) === dateYear.format(endTime)
+  // 结束时刻不含在活动期内。午夜结束的活动显示最后可参与的日期。
+  const lastDay = valid(endTime) ? endTime - 1 : null
+  const format = valid(startTime) && valid(lastDay) && dateYear.format(startTime) === dateYear.format(lastDay)
     ? date
     : fullDate
   if (valid(startTime) && now < startTime)
@@ -47,10 +49,10 @@ export function activityPeriod(entry: Entry, now: number) {
     const minutes = Math.ceil((endTime - now) / 60000)
     return minutes < 60 ? `还剩 ${minutes} 分钟` : `还剩 ${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
   }
-  if (valid(startTime) && valid(endTime))
-    return `${format.format(startTime)} – ${format.format(endTime)}`
-  if (valid(endTime))
-    return `${fullDate.format(endTime)} 结束`
+  if (valid(startTime) && valid(lastDay))
+    return `${format.format(startTime)} – ${format.format(lastDay)}`
+  if (valid(lastDay))
+    return `${fullDate.format(lastDay)} 结束`
   return valid(startTime) ? `${fullDate.format(startTime)} 起` : '活动时间待定'
 }
 

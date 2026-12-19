@@ -79,7 +79,7 @@ test('缺失身份、其他租户的别名、票据及请求体伪造账号都�
         { auth: null }, { headers: {} }, { headers: { 'x-account-id': '456' } },
         { headers: { 'x-account-id': 'b' } }, { headers: { 'x-account-id': 'unknown' } },
     ]) {
-        for (const path of ['travel/card/gift', 'friend-recall/operate', 'yishuhuanfu/tickets']) {
+        for (const path of ['travel/card/gift', 'friend-recall/operate', 'invite-gifts/exchange', 'qingmei/brew/start', 'yishuhuanfu/tickets']) {
             const res = await send('post', path, { ...input, body: { accountId: 'a', action: 'claimRecallReward' } });
             assert.equal(res.statusCode, 400);
             assert.equal(res.body.ok, false);

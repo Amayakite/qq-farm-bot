@@ -645,6 +645,12 @@ function getMutantEffectsByIds(ids: Array<number | string> | undefined | null): 
     return result;
 }
 
+// 只取售价倍率（动作 3）。增产和经验类变异不影响黑布林酿造估价。
+function getMutantSaleFactor(id: string | number): number {
+    const [type, factor] = String(mutantEffectMap.get(Number(id))?.actions || '').split(':').map(Number);
+    return type === 3 && Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
 function getMutantTypeNames(ids: Array<number | string> | undefined | null): string[] {
     return getMutantEffectsByIds(ids).map(effect => effect.name);
 }
@@ -767,6 +773,7 @@ module.exports = {
     getAllLandConfigs,
     getMutantEffectById,
     getMutantEffectsByIds,
+    getMutantSaleFactor,
     getMutantTypeNames,
     getIllustratedTypeByParam,
     getIllustratedSortByParam,

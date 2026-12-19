@@ -130,6 +130,57 @@ test('只读目录时不载入详情，按页面配置加载旧活动快照后�
   assert.equal(store.activities[0].id, '1')
 })
 
+test('北京时间零点截止的活动展示最后可参与的日期，截止时转入往期', () => {
+  const [entry] = normalizeActivityDirectory([{
+    id: '2026121700', gameplayKey: 'qingmei', startTime: 1797573600, endTime: 1798214400,
+  }])
+  const label = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Shanghai' })
+  const lastDay = label.format(new Date('2026-12-25T12:00:00+08:00'))
+  assert.equal(activityPeriod(entry, 1797660000000).split(' – ').at(-1), lastDay)
+  assert.equal(activityGroup(entry, 1798214400000), 'past')
+})
+
+test('琼酿和邀友各有独立入口，领种后只更新当前账号的酿造详情', async (t) => {
+  const store = createStore(t)
+  const activities = [
+    { id: '2026121700', gameplayKey: 'qingmei' },
+    { id: '2026121600', gameplayKey: 'invite-gifts' },
+  ]
+  const detail = {
+    name: '琼酿换万金',
+    activityId: '2026121702',
+    beanBalance: '1350',
+    ingredients: [{ uid: '9007199254740999', count: 10, unitBeans: 2 }],
+    dailySeed: { claimed: false, reward: { id: 20017, count: 24 } },
+    actions: { claimSeed: { enabled: true } },
+  }
+  const calls = []
+  api.get = async (path) => {
+    calls.push(path)
+    return response(path.endsWith('/activities') ? { activities } : detail)
+  }
+  api.post = async (path, _payload, options) => {
+    assert.equal(options.headers['x-account-id'], 'a')
+    assert.equal(path, '/api/activity-center/qingmei/daily-seed/claim')
+    return response({ qingMei: { ...detail, dailySeed: { claimed: true } }, message: '今日已领' })
+  }
+  await store.refresh('a')
+  assert.equal(store.activities[1].gameplayKey, 'invite-gifts')
+  assert.equal(await store.loadDetails('a', 'invite-gifts'), false)
+  assert.equal(await store.loadDetails('a', 'qingmei'), true)
+  assert.equal(store.qingMei.beanBalance, '1350')
+  assert.equal(store.qingMei.ingredients[0].unitBeans, 2)
+  assert.equal(store.qingMei.ingredients[0].uid, '9007199254740999')
+  assert.equal(store.qingMei.actions.claimSeed.enabled, true)
+  await store.claimQingMeiDailySeed('a')
+  assert.equal(store.qingMei.dailySeed.claimed, true)
+  assert.equal(store.activities.length, 2)
+  assert.deepEqual(calls, ['/api/activity-center/activities', '/api/activity-center/qingmei'])
+  await store.refresh('b')
+  assert.equal(store.qingMei, null)
+  assert.equal(store.notice, '')
+})
+
 test('未接入玩法只能展开说明，即使与已有玩法重名也不触发详情或操作', () => {
   const now = 1796954400000
   const rules = { title: '活动说明', paragraphs: ['参与方式由游戏内公布'] }

@@ -410,6 +410,7 @@ export interface QingMeiQuoteDto {
 }
 
 export interface QingMeiIngredientDto extends ActivityItemDto {
+  unitBeans: number
   uid: string
   key: string
   mutantTypes: string[]
@@ -426,6 +427,8 @@ export interface QingMeiActivityDto {
   rules: ActivityRulesDto
   ingredient: ActivityItemDto
   ingredients: QingMeiIngredientDto[]
+  brewKnown: boolean
+  beanBalance: string | null
   balance: string | null
   balanceKnown: boolean
   baseGold: string
@@ -1034,12 +1037,14 @@ function normalizeQingMei(value: unknown): QingMeiActivityDto | null {
   return {
     activityId: text(raw.activityId, raw.activity_id),
     dailyActivityId: text(raw.dailyActivityId, raw.daily_activity_id),
-    name: text(raw.name, '青酿换万金'),
-    title: text(raw.title, raw.name, '青酿换万金'),
+    name: text(raw.name, '琼酿换万金'),
+    title: text(raw.title, raw.name, '琼酿换万金'),
     startTime: toMilliseconds(first(raw.startTime, raw.start_time)),
     endTime: toMilliseconds(first(raw.endTime, raw.end_time)),
     rules: normalizeRules(raw.rules),
     ingredient: normalizeItem(raw.ingredient),
+    brewKnown: raw.brewKnown !== false,
+    beanBalance: raw.beanBalance == null ? null : text(raw.beanBalance),
     ingredients: records(raw.ingredients).map((entry) => {
       const uid = text(entry.uid)
       const mutantTypes = Array.isArray(entry.mutantTypes) ? entry.mutantTypes.map(String) : []
@@ -1053,6 +1058,7 @@ function normalizeQingMei(value: unknown): QingMeiActivityDto | null {
         uid,
         key: text(entry.key, `${uid}:${mutantTypes.join(',')}`),
         mutantTypes,
+        unitBeans: finiteNumber(entry.unitBeans) || 1,
         mutantTypeNames,
       }
     }),
@@ -1906,7 +1912,13 @@ export const useActivityCenterStore = defineStore('activity-center', () => {
           mergeWeatherFriends(mutationFriends.map(normalizeWeatherFriend))
       }
       const mutationSnapshot = first(resultRecord.snapshot, resultRecord.activityCenter, resultRecord.activity_center)
-      if (mutationSnapshot) {
+      if (path.startsWith('/qingmei/') && Object.prototype.hasOwnProperty.call(resultRecord, 'qingMei')) {
+        // 本次写入只更新酿造详情，保留目录和其他玩法。回读失败时不继续使用旧的投料按钮。
+        snapshot.value = { ...snapshot.value, qingMei: normalizeQingMei(resultRecord.qingMei) }
+        if (!snapshot.value.qingMei)
+          error.value = '操作已提交，暂未同步最新进度，请刷新核对'
+      }
+      else if (mutationSnapshot) {
         const mutationRecord = record(mutationSnapshot)
         if (path.startsWith('/weather/') && !Object.prototype.hasOwnProperty.call(mutationRecord, 'weather')) {
           const current = record(snapshot.value)

@@ -9,7 +9,7 @@ import { withSupplementalRules } from './activity-center/supplement';
 const LongModule = require('long');
 const { sendMsgAsync, GatewayError, getUserState: getNetworkUserState } = require('../utils/network');
 const { types } = require('../utils/proto');
-const { getItemById, getItemImageById, getEffectiveSellInfo, getMutantEffectsByIds } = require('../config/gameConfig');
+const { getItemById, getItemImageById, getEffectiveSellInfo, getMutantEffectsByIds, getMutantSaleFactor } = require('../config/gameConfig');
 const { getServerTimeSec, getSystemDateKey } = require('../utils/utils');
 const { getBag, getBagItems } = require('./warehouse');
 const { getActivityWindows, getAutomationActivities, isAutomationActivityOpen, getSellConditionContext } = require('./activity-windows');
@@ -22,6 +22,7 @@ const { createQixiActivityService } = require('./activity-center/qixi');
 const { createQingMeiActivityService } = require('./activity-center/qingmei');
 const { createPetDiaryService } = require('./activity-center/pet-diary');
 const { createYishuHuanfuActivityService } = require('./activity-center/yishuhuanfu');
+const { createInviteGiftsService } = require('./activity-center/invite-gifts');
 const { createFriendRecallService } = require('./activity-center/friend-recall');
 const { createTravelService } = require('./activity-center/travel');
 const {
@@ -332,26 +333,13 @@ const {
     startQingMeiBrew,
     continueQingMeiBrew,
     settleQingMeiBrew,
+    runPlumAutomation,
 } = createQingMeiActivityService({
     types,
     sendMsgAsync,
-    GatewayError,
-    getBag,
-    getBagItems,
-    getMutantEffectsByIds,
-    getActivityWindows,
-    getSystemDateKey,
-    reportActivityShare,
-    int64String,
-    int64Number,
-    bytesToText,
-    itemDto,
-    textContent,
-    businessError,
-    positiveDecimal,
-    activityWindowIsActive,
-    serializeMutation,
-    getActivityCenterSnapshot,
+    getBag, getBagItems, getMutantEffectsByIds, getMutantSaleFactor, getActivityWindows,
+    getSystemDateKey, getServerTimeSec, getUserState: getNetworkUserState, reportActivityShare,
+    int64String, int64Number, itemDto, businessError, positiveDecimal, serializeMutation,
 });
 
 function readBagBalances(bagReply: any, currencyIds: string[]): Map<string, string> {
@@ -619,6 +607,10 @@ module.exports = {
     // 仅 endpoints.ts 中登记的方法可从面板调用。自动化读取留在账号 worker。
     ...travelService,
     ...friendRecallService,
+    ...createInviteGiftsService({
+        types, sendMsgAsync, getServerTimeSec, getBag, getBagItems, int64String, int64Number,
+        itemDto, bytesToText, positiveDecimal, businessError, serializeMutation,
+    }),
     getPetDiary: petDiaryService.getPetDiary,
     operatePetDiary: petDiaryService.operatePetDiary,
     getPetDiaryRecords: petDiaryService.getPetDiaryRecords,
@@ -657,6 +649,7 @@ module.exports = {
     startQingMeiBrew,
     continueQingMeiBrew,
     settleQingMeiBrew,
+    runPlumAutomation,
     claimQixiBridgeRewards,
     giftQixiSachet,
     claimCharityRedFlowerSeeds,

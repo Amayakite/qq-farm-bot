@@ -54,6 +54,9 @@ const routes = {
     markTravelCardsRead: travelWrite('card/mark-read', input => [input.ids]),
     claimBookProgressReward: travelWrite('card/progress/claim', input => [input.target]),
 
+    getInviteGifts: get('invite-gifts'),
+    exchangeInviteGift: post('invite-gifts/exchange', ({ kind, goodsId, expected }) => [kind, goodsId, expected]),
+
     getFriendRecallActivity: get('friend-recall', input => [input.activityId]),
     operateFriendRecallActivity: post('friend-recall/operate', ({ action, activityId }) => {
         if (action !== 'claimRecallReward' && action !== 'claimReturnGift') {

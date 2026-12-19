@@ -342,6 +342,7 @@ async function loadProto(): Promise<void> {
     types.GetGroupReply = root.lookupType('gamepb.activitypb.GetGroupReply');
     types.QueryActivityRequest = root.lookupType('gamepb.activitypb.QueryActivityRequest');
     types.ExchangeShopOperateParams = root.lookupType('gamepb.activitypb.ExchangeShopOperateParams');
+    types.InviteExchangeReply = root.lookupType('gamepb.activitypb.InviteExchangeReply');
     types.ExchangeShopRequest = root.lookupType('gamepb.activitypb.ExchangeShopRequest');
     types.WeatherResearchOperateParams = root.lookupType('gamepb.activitypb.WeatherResearchOperateParams');
     types.AdvanceWeatherResearchRequest = root.lookupType('gamepb.activitypb.AdvanceWeatherResearchRequest');

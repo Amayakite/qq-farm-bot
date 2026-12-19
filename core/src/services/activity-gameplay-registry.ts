@@ -1,4 +1,5 @@
 import type { ActivityWindow } from '../config/sell-conditions';
+import { inPeriod, periodFor, seasonalGroups } from './activity-center/seasonal';
 import { withDirectoryDetails } from './activity-center/rules';
 
 const { toTimeSec } = require('../utils/utils');
@@ -15,7 +16,7 @@ const standalone = {
     'friend-recall': { id: '2026111801', groupId: '2026111800', name: '故友重逢', dataField: 'friend_recall' },
 };
 
-type StandaloneKey = keyof typeof standalone;
+type StandaloneKey = keyof typeof standalone | typeof seasonalGroups[number]['key'];
 type DirectoryWindow = ActivityWindow & { gameplayKey?: StandaloneKey; instanceId?: string };
 type ActivityDetailTarget = StandaloneKey | 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu';
 
@@ -113,18 +114,10 @@ const GAMEPLAY_ADAPTERS: readonly ActivityGameplayAdapter[] = [
             context.qixi?.giftActivityId,
         ],
     },
-    {
-        gameplayKey: 'qingmei',
-        detailTarget: 'qingmei',
-        priority: 60,
-        activityIds: context => [
-            '2026081200',
-            '2026081201',
-            '2026081202',
-            context.qingMei?.dailyActivityId,
-            context.qingMei?.activityId,
-        ],
-    },
+    ...seasonalGroups.map(spec => ({
+        gameplayKey: spec.key, detailTarget: spec.key, priority: 60,
+        activityIds: () => [spec.groupId, ...spec.children],
+    })),
     {
         gameplayKey: 'charity',
         detailTarget: 'charity',
@@ -233,6 +226,21 @@ function directoryWindowsFromList(
         if (!existing && !parent && 'beginTime' in spec && nowSec >= spec.beginTime && nowSec < spec.endTime && windows.size > 0) {
             const { id, name, beginTime, endTime } = spec;
             rows.set(id, { id, name, beginTime, endTime, instanceId: id, gameplayKey: key as StandaloneKey });
+        }
+    }
+    for (const spec of seasonalGroups) {
+        const ids = [spec.groupId, ...spec.children];
+        const group = activities?.find(item => String(item?.activity?.activity_id) === spec.groupId);
+        const parent = rows.get(spec.groupId);
+        const present = ids.filter(id => rows.has(id));
+        if (!present.length && !group && (!windows.size || !inPeriod(spec, nowSec))) continue;
+        const period = periodFor(group?.activity, periodFor(parent, spec));
+        // 不同子活动可能有各自的名称、领取和兑换截止时间，保留子项时间供操作时复核。
+        for (const id of present.length ? present : [spec.groupId]) {
+            const row = rows.get(id);
+            rows.set(id, {
+                id, ...periodFor(row, period), name: spec.name, gameplayKey: spec.key, instanceId: spec.groupId,
+            });
         }
     }
     return withDirectoryDetails([...rows.values()], activities);

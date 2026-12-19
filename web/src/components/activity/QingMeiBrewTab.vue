@@ -25,12 +25,21 @@ const selectedIngredients = computed(() => ingredients.value
   .map(item => ({ uid: item.uid, count: ingredientCounts.value[item.uid] || 1 })))
 const allSelected = computed(() => ingredients.value.length > 0 && selectedUids.value.size === ingredients.value.length)
 const selectedTotal = computed(() => selectedIngredients.value.reduce((sum, item) => sum + item.count, 0))
+const selectedBeans = computed(() => ingredients.value.reduce((sum, item) =>
+  sum + (selectedUids.value.has(item.uid) ? itemCount(item.uid) * item.unitBeans : 0), 0))
 const busy = computed(() => props.pendingSeed || props.pendingStart || props.pendingContinue || props.pendingSell)
-const quotes = computed(() => (props.activity?.quoteTotals || []).map((total, index) => ({
-  index: index + 1,
-  unitPrice: props.activity?.quotePrices[index] || '0',
-  total,
-})))
+const quotes = computed(() => {
+  const activity = props.activity
+  if (!activity)
+    return []
+  const latest = activity.quote
+  const rounds = Math.min(activity.maxRounds, Math.max(activity.quoteTotals.length, latest?.round || 0))
+  return Array.from({ length: rounds }, (_, index) => ({
+    index: index + 1,
+    total: activity.quoteTotals[index] || (latest?.round === index + 1 ? latest.totalGold : ''),
+    doubled: latest?.round === index + 1 && latest.doubled,
+  }))
+})
 
 function mutantTypeLabel(item: { mutantTypeNames?: string[], mutantTypes?: string[] }) {
   if (item.mutantTypeNames?.length)
@@ -76,25 +85,26 @@ function itemCount(uid: string) {
   <div class="qingmei-page">
     <header class="qingmei-hero">
       <span class="qingmei-kicker">限时酿造</span>
-      <h1>{{ activity?.name || '青酿换万金' }}</h1>
-      <p>投入青梅，逐轮查看报价，在合适的时机出售。</p>
+      <h1>{{ activity?.name || '琼酿换万金' }}</h1>
+      <p>每天领种，种植 12 小时收获黑布林。逐轮查看报价，出售换取金豆豆。</p>
     </header>
 
     <section v-if="activity" class="qingmei-panel balance-panel">
       <div class="ingredient">
-        <img v-if="activity.ingredient.image" :src="activity.ingredient.image" alt="青梅">
+        <img v-if="activity.ingredient.image" :src="activity.ingredient.image" alt="黑布林">
         <div>
-          <span>可用青梅</span>
+          <span>可用黑布林</span>
           <strong>{{ activity.balanceKnown ? activity.balance : '--' }}</strong>
+          <span v-if="activity.beanBalance !== null">金豆豆余额 {{ Number(activity.beanBalance).toLocaleString() }}</span>
         </div>
       </div>
       <button
         type="button"
         class="seed-button"
-        :disabled="busy || activity.dailySeed?.claimed"
+        :disabled="busy || !activity.actions.claimSeed.enabled"
         @click="emit('claimSeed')"
       >
-        {{ activity.dailySeed?.claimed ? '今日已领取' : '领取今日青梅种子' }}
+        {{ activity.dailySeed?.claimed ? '今日已领取' : activity.actions.claimSeed.enabled ? `领种子 ×${activity.dailySeed?.reward.count || 24}` : '暂不可领' }}
       </button>
     </section>
 
@@ -102,22 +112,28 @@ function itemCount(uid: string) {
       <div class="section-heading">
         <div>
           <span>本轮酿造</span>
-          <strong>{{ activity.currentRound ? `第 ${activity.currentRound}/${activity.maxRounds} 轮` : '尚未开始' }}</strong>
+          <strong>{{ !activity.brewKnown ? '待同步' : activity.started ? `第 ${activity.currentRound}/${activity.maxRounds} 轮` : '尚未开始' }}</strong>
         </div>
-        <span class="base-price">保底单价 {{ activity.guaranteedPrice || activity.basePrice || '0' }}</span>
+        <span v-if="activity.started" class="base-price">投入价值 {{ activity.baseGold }} 金豆豆</span>
+        <RouterLink v-else class="shop-link" :to="{ name: 'game-mall', query: { tab: 'limited', search: '黑布林' } }">
+          查看种子礼包 <i class="i-carbon-chevron-right" />
+        </RouterLink>
       </div>
 
-      <div v-if="!activity.started" class="brew-setup">
+      <p v-if="!activity.brewKnown" class="supply-hint">暂未同步酿造进度，仍可单独领取种子。请稍后刷新。</p>
+      <div v-else-if="!activity.started" class="brew-setup">
         <div class="setup-heading">
           <span class="setup-label">选择酿造原料</span><button type="button" :disabled="busy || ingredients.length === 0" @click="toggleAll">
             {{ allSelected ? '取消全选' : '全选' }}
           </button>
         </div>
-        <div class="ingredient-list">
+        <p v-if="!activity.balanceKnown" class="supply-hint">背包暂未同步，请刷新后再投料。</p>
+        <p v-else-if="!ingredients.length" class="supply-hint">暂无可投入的黑布林。领种后去农场种植，收获后再来酿造。已锁定的果实会保留。</p>
+        <div v-else class="ingredient-list">
           <div v-for="item in ingredients" :key="item.key" class="ingredient-choice" :class="{ selected: selectedUids.has(item.uid) }">
             <button type="button" class="ingredient-toggle" :disabled="busy" :aria-pressed="selectedUids.has(item.uid)" @click="toggleIngredient(item.uid)">
               <img v-if="item.image" :src="item.image" alt="">
-              <span><strong>{{ item.name || '青梅果实' }}</strong><small>UID {{ item.uid }} · 背包拥有 x{{ item.count }}<template v-if="mutantTypeLabel(item)"> · 变异 {{ mutantTypeLabel(item) }}</template></small></span>
+              <span><strong>{{ item.name || '黑布林' }}</strong><small>持有 {{ item.count }} 个 · 每个约 {{ item.unitBeans }} 金豆豆<template v-if="mutantTypeLabel(item)"> · 变异 {{ mutantTypeLabel(item) }}</template></small></span>
               <span class="selection-mark"><span v-if="selectedUids.has(item.uid)" class="i-carbon-checkmark" /></span>
             </button>
             <div class="count-control">
@@ -135,7 +151,7 @@ function itemCount(uid: string) {
           </div>
         </div>
         <div class="start-controls">
-          <span>已选 {{ selectedIngredients.length }} 组，共 {{ selectedTotal }} 个</span>
+          <span>已选 {{ selectedTotal }} 个 · 约 {{ selectedBeans.toLocaleString() }} 金豆豆</span>
           <button type="button" :disabled="busy || selectedIngredients.length === 0 || !activity.actions.start.enabled" @click="emit('start', selectedIngredients)">
             开始酿造
           </button>
@@ -150,8 +166,8 @@ function itemCount(uid: string) {
             class="quote"
           >
             <span>第 {{ quote.index }} 轮</span>
-            <strong>{{ Number(quote.total).toLocaleString() }}</strong>
-            <small>单价 {{ quote.unitPrice }}</small>
+            <strong>{{ quote.total ? Number(quote.total).toLocaleString() + ' 金豆豆' : '暂无报价' }}</strong>
+            <small v-if="quote.doubled">暴击</small>
           </div>
           <div v-for="index in Math.max(0, activity.maxRounds - quotes.length)" :key="`pending-${index}`" class="quote pending">
             <span>第 {{ quotes.length + index }} 轮</span>
@@ -168,7 +184,7 @@ function itemCount(uid: string) {
           </button>
         </div>
         <p v-if="quotes.length === 0" class="first-quote-hint">
-          青梅已投入，点击继续酿造生成首轮报价。
+          黑布林已投入，点击继续酿造生成首轮报价。
         </p>
       </template>
     </section>
@@ -181,7 +197,7 @@ function itemCount(uid: string) {
     </section>
 
     <div v-else-if="!activity" class="qingmei-empty">
-      当前账号暂未发现青酿活动
+      当前账号暂未开放琼酿换万金
     </div>
   </div>
 </template>
@@ -198,6 +214,8 @@ function itemCount(uid: string) {
     rgba(235, 239, 247, 0.96)
   );
 }
+.shop-link { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; color: #246849; font-weight: 600; }
+.supply-hint { margin: 8px 0 16px; color: #536a61; font-size: 13px; line-height: 1.7; }
 .qingmei-hero {
   margin: 0 auto 14px;
   padding: 18px;

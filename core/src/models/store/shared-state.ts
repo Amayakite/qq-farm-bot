@@ -94,6 +94,8 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         close_friend_auto_firework_reserve: 0,
         close_friend_auto_claim_reward: false,
         friend_recall_auto_claim: false,
+        plum_auto_claim_seed: false,
+        plum_auto_brew_sell: false,
         travel_auto_enabled: false,
         travel_auto_claim_letter: false,
         travel_auto_claim_settle: false,
@@ -456,7 +458,7 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 cfg.automation[k] = Array.isArray(v)
                     ? [...new Set(v.filter(gid => typeof gid === 'string' || Number.isSafeInteger(gid)).map(gid => String(gid).trim()).filter(gid => /^[1-9]\d{0,18}$/.test(gid) && BigInt(gid) <= 9223372036854775807n))].slice(0, 50)
                     : [];
-            } else if (/^(travel_auto_|solar_calendar_|close_friend_auto_|friend_recall_auto_)/.test(k)) {
+            } else if (/^(travel_auto_|solar_calendar_|close_friend_auto_|friend_recall_auto_|plum_auto_)/.test(k)) {
                 (cfg.automation as any)[k] = v === true;
             } else if (k === 'yishu_scan_friend_limit') {
                 (cfg.automation as any)[k] = Math.max(1, Math.min(200, Number.parseInt(String(v), 10) || 60));

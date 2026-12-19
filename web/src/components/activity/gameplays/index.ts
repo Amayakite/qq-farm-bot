@@ -28,6 +28,10 @@ function registerPages<K extends string>(entries: Record<K, ActivityPage>): Reco
 
 // 每个入口各自加载，打开目录时不下载全部活动的组件和样式。
 const pages = registerPages({
+  'invite-gifts': {
+    load: () => import('@/views/activity-center/InviteGiftsPage.vue'),
+    image: '/game-config/seed_images_named/seed_images/1050.png',
+  },
   'friend-recall': {
     load: () => import('@/views/activity-center/FriendRecallPage.vue'),
     props: entry => ({ activityId: entry.instanceId || entry.activityIds.find(id => id === '2026111801') }),
@@ -76,9 +80,8 @@ const pages = registerPages({
   },
   qingmei: {
     load: () => import('@/views/activity-center/QingMeiActivityPage.vue'),
-    icon: 'i-carbon-fruit-bowl',
+    image: '/game-config/seed_images_named/seed_images/40017.png',
     detail: { path: 'qingmei', field: 'qingMei' },
-    legacyIds: ['2026081200', '2026081201', '2026081202'],
   },
   charity: {
     load: () => import('@/views/activity-center/CharityActivityPage.vue'),
