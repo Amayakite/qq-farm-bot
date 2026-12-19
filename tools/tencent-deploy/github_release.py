@@ -9,9 +9,12 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
+from collections import deque
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
+import mirror_pool as mirrors
 from package_release import file_hashes
 import release_status as status
 
@@ -22,7 +25,7 @@ SHA = re.compile("[0-9a-f]{40}")
 HEX256 = re.compile("[0-9a-f]{64}")
 LIMITS = {"release.json": 16384, "web.tar.gz": 160 << 20, "activity-assets.tar.gz": 256 << 20,
           "linux-amd64.tar.gz": 900 << 20}
-MIRRORS = ("gh-proxy.com", "ghproxy.net")
+MIRRORS = (*mirrors.PREFERRED, *mirrors.LEGACY)
 HEADERS = {"User-Agent": "qq-farm-release-pull", "Accept": "application/vnd.github+json"}
 
 
@@ -136,7 +139,7 @@ def copy_verified(incoming, dest, asset):
     until = time.monotonic() + min(1200, 120 + asset["size"] / 65536)
     with dest.open("xb") as out:
         while True:
-            chunk = incoming.read(256 * 1024)
+            chunk = incoming.read1(256 * 1024)
             if not chunk:
                 break
             size += len(chunk)
@@ -157,8 +160,96 @@ def has_digest(path, asset):
     return "sha256:" + digest.hexdigest() == asset["digest"]
 
 
+TRANSFER_ERRORS = (OSError, http.client.HTTPException, ValueError)
+PROBE_BYTES = 128 << 10
+PROBE_SECONDS = 4
+WORKERS = 5
+
+
+def range_sources(asset, folder):
+    url = asset["browser_download_url"]
+    hosts = mirrors.candidates(folder, opener)
+    print(f"节点由 MirrorHub 提供 ({mirrors.PROVIDER})，仅使用本机核准的公开下载线路", flush=True)
+    # Reserve one probe slot for GitHub. Keep the original routes as fallbacks.
+    selected = ["github.com", *hosts, *mirrors.LEGACY]
+    return [(host, url if host == "github.com" else f"https://{host}/{url}")
+            for host in dict.fromkeys(selected)]
+
+
+def read_range(route, offset, end, size, deadline, part=None):
+    """Measure the complete response, including connection time. Probes never write data."""
+    started = time.monotonic()
+    probe = part is None
+    timeout = PROBE_SECONDS if probe else 7
+    headers = {**HEADERS, "Range": f"bytes={offset}-{end}", "Accept": "application/octet-stream",
+               "Accept-Encoding": "identity"}
+    request = urllib.request.Request(route.url, headers=headers)
+    length = end + 1 - offset
+    received = 0
+    with opener(allowed_hosts(route.host)).open(request, timeout=timeout) as response:
+        if response.status == 200:
+            return None
+        require(response.status == 206 and response.headers.get("Content-Range")
+                == f"bytes {offset}-{end}/{size}", "Wrong download range")
+        require(response.headers.get("Content-Length", str(length)) == str(length)
+                and response.headers.get("Content-Encoding", "identity").lower() == "identity",
+                "Unexpected range body")
+        window_start = started
+        window_bytes = 0
+        with (nullcontext() if probe else part.open("ab")) as out:
+            while received < length:
+                chunk = response.read1(min(65536, length - received))
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError("Range deadline expired")
+                require(chunk and len(chunk) <= length - received, "Invalid range body")
+                if not probe:
+                    out.write(chunk)
+                received += len(chunk)
+                window_bytes += len(chunk)
+                elapsed = now - window_start
+                if not probe and elapsed >= 5 and received < length:
+                    if window_bytes < (96 << 10) * elapsed:
+                        raise TimeoutError("Slow range")
+                    window_start, window_bytes = now, 0
+    return length / max(0.001, time.monotonic() - started)
+
+
+def measure(pool, routes, offset, size):
+    if len(routes) == 1:
+        return
+    deadline = time.monotonic() + PROBE_SECONDS
+    end = min(size, offset + PROBE_BYTES) - 1
+    probes = {pool.submit(read_range, r, offset, end, size, deadline): r
+              for r in routes[:mirrors.PROBE_COUNT]}
+    pending = set(probes)
+    while pending and sum(r.speed > 0 for r in routes) < mirrors.ACTIVE_COUNT:
+        done, pending = concurrent.futures.wait(pending, timeout=max(0, deadline - time.monotonic()),
+                                                return_when=concurrent.futures.FIRST_COMPLETED)
+        if not done:
+            break
+        for future in done:
+            route = probes[future]
+            try:
+                rate = future.result()
+                if rate is None:
+                    route.whole_only = True
+                else:
+                    route.speed = rate
+            except TRANSFER_ERRORS:
+                route.failed()
+    for future in pending:
+        future.cancel()
+        probes[future].failed()
+    chosen = mirrors.active(routes)
+    if chosen:
+        print("Range probes: " + ", ".join(
+            f"{r.host} {r.speed / 1024:.0f} KiB/s" if r.speed else f"{r.host} (reserve)"
+            for r in chosen), flush=True)
+
+
 def ranged_download(sources, asset, tmp):
-    """Keep partial ranges across timeouts, mirror changes and service restarts."""
+    """Schedule only live slots. A failed slot resumes on another host at the next byte."""
     size = asset["size"]
     block = max(2 << 20, (size + 127) // 128)
     parts = tmp.with_suffix(".ranges")
@@ -167,59 +258,73 @@ def ranged_download(sources, asset, tmp):
         shutil.rmtree(parts)
     parts.mkdir(mode=0o700, exist_ok=True)
     identity.write_text(asset["digest"])
-    starts = list(range(0, size, block))
-    deadline = time.monotonic() + 1200
-
-    def fetch(start):
-        end = min(size, start + block) - 1
+    starts = range(0, size, block)
+    pending = deque()
+    for start in starts:
         part = parts / str(start)
-        whole_only = 0
-        for host, url in sources * 2:
-            offset = start + (part.stat().st_size if part.exists() else 0)
-            if offset == end + 1:
-                return
-            require(offset <= end, "Oversized partial download")
-            if time.monotonic() >= deadline:
-                break
-            headers = {**HEADERS, "Range": f"bytes={offset}-{end}", "Accept": "application/octet-stream"}
-            request = urllib.request.Request(url, headers=headers)
-            try:
-                with opener(allowed_hosts(host)).open(request, timeout=30) as response:
-                    if response.status == 200:
-                        whole_only += 1
-                        if whole_only == len(sources):
-                            break
-                        continue
-                    require(response.status == 206 and response.headers.get("Content-Range")
-                            == f"bytes {offset}-{end}/{size}", "Wrong download range")
-                    with part.open("ab") as out:
-                        while offset <= end:
-                            if time.monotonic() >= deadline:
-                                raise TimeoutError()
-                            chunk = response.read1(min(65536, end - offset + 1))
-                            require(chunk, "Short download range")
-                            out.write(chunk)
-                            offset += len(chunk)
-                return
-            except (OSError, http.client.HTTPException, InvalidRelease):
-                continue
-        if whole_only >= len(sources):
-            raise InvalidRelease("No range-capable source")
-        raise TimeoutError("Range download interrupted, saved progress")
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-        futures = [pool.submit(fetch, start) for start in starts]
-        for count, future in enumerate(concurrent.futures.as_completed(futures), 1):
-            future.result()
-            status.report("download", parts=(count, len(starts)))
-            if count % 10 == 0:
-                print(f"{asset['name']}: {count}/{len(starts)} ranges complete", flush=True)
+        length = min(block, size - start)
+        if part.exists() and part.stat().st_size > length:
+            part.unlink()
+        if not part.exists() or part.stat().st_size < length:
+            pending.append(start)
+    count = len(starts) - len(pending)
+    status.report("download", parts=(count, len(starts)))
+    routes = [mirrors.Route(host, url) for host, url in sources]
+    deadline = time.monotonic() + 1200
+    failures = 0
+    running = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=mirrors.PROBE_COUNT) as pool:
+        if pending:
+            measure(pool, routes, pending[0], size)
+        while pending or running:
+            while pending and len(running) < WORKERS:
+                if all(r.whole_only for r in routes):
+                    raise InvalidRelease("No range-capable source")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Range deadline expired, saved progress")
+                start = pending.popleft()
+                part = parts / str(start)
+                offset = start + (part.stat().st_size if part.exists() else 0)
+                end = min(size, start + block) - 1
+                route = mirrors.choose(routes)
+                route.busy += 1
+                future = pool.submit(read_range, route, offset, end, size, deadline, part)
+                running[future] = (start, route)
+            done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                start, route = running.pop(future)
+                route.busy -= 1
+                try:
+                    speed = future.result()
+                except TRANSFER_ERRORS as exc:
+                    if not route.failures:
+                        print(f"{route.host}: {type(exc).__name__}, switching route", flush=True)
+                    route.failed()
+                    failures += 1
+                    if failures >= 2 * len(routes):
+                        if any(r.whole_only for r in routes):
+                            raise InvalidRelease("Only whole-file sources available") from None
+                        raise TimeoutError("Range download interrupted, saved progress") from None
+                    pending.appendleft(start)
+                    continue
+                if speed is None:
+                    route.whole_only = True
+                    pending.appendleft(start)
+                    continue
+                route.success(speed)
+                failures = 0
+                count += 1
+                status.report("download", parts=(count, len(starts)))
+                if count % 10 == 0:
+                    print(f"{asset['name']}: {count}/{len(starts)} ranges complete", flush=True)
     with tmp.open("xb") as target:
         for start in starts:
             with (parts / str(start)).open("rb") as src:
                 shutil.copyfileobj(src, target)
     shutil.rmtree(parts)
     require(has_digest(tmp, asset), "Combined SHA-256 mismatch")
+    summary = ", ".join(f"{r.host}={r.completed}" for r in routes if r.completed)
+    print(f"{asset['name']}: verified ranges by host: {summary or 'resumed from disk'}", flush=True)
 
 
 def allowed_hosts(host):
@@ -238,11 +343,12 @@ def download(asset, folder):
     tmp.unlink(missing_ok=True)
     sources = [(host, f"https://{host}/{asset['browser_download_url']}") for host in MIRRORS]
     if asset["size"] > (8 << 20):
+        started = time.monotonic()
         try:
             # Range retries and redirects never consume the GitHub REST rate limit.
-            ranged_download([sources[0], ("github.com", asset["browser_download_url"]), *sources[1:]], asset, tmp)
+            ranged_download(range_sources(asset, folder), asset, tmp)
             tmp.replace(dest)
-            print(f"{name}: verified {asset['size']} bytes in ranges", flush=True)
+            print(f"{name}: verified {asset['size']} bytes in {time.monotonic() - started:.1f}s", flush=True)
             return dest
         except InvalidRelease:
             print(f"{name}: range verification unavailable, retrying whole file", flush=True)
@@ -251,7 +357,8 @@ def download(asset, folder):
     for host, url in sources:
         try:
             request = urllib.request.Request(url, headers={**HEADERS, "Accept": "application/octet-stream"})
-            with opener(allowed_hosts(host)).open(request, timeout=20) as response:
+            timeout = 20 if host == "api.github.com" else 8
+            with opener(allowed_hosts(host)).open(request, timeout=timeout) as response:
                 require(response.status == 200, "Unexpected download response")
                 copy_verified(response, tmp, asset)
             tmp.replace(dest)
@@ -259,7 +366,7 @@ def download(asset, folder):
                 shutil.rmtree(tmp.with_suffix(".ranges"))
             print(f"{name}: verified {asset['size']} bytes from {host}", flush=True)
             return dest
-        except (OSError, http.client.HTTPException, InvalidRelease) as exc:
+        except TRANSFER_ERRORS as exc:
             # Redirects can contain temporary download credentials. Don't log their URLs.
             print(f"{name}: {host} failed ({type(exc).__name__}), trying next source", flush=True)
         finally:
