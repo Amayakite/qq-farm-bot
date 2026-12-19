@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<noscript><meta http-equiv="refresh" content="$delay"></noscript>
+<title>$title · QQ 农场发布状态</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f6f9; --surface: #fff; --text: #162232; --muted: #58677a; --line: #e1e7ee;
+  --blue: #1260bc; --green: #127557; --amber: #9b4b11; --tag: #e8f4ef; --track: #e7eef7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111419; --surface: #1c2129; --text: #f0f3f7; --muted: #acb9c9; --line: #343d49;
+    --blue: #86baff; --green: #69d7ac; --amber: #ffbb85; --tag: #1c3c35; --track: #303d50;
+  }
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums }
+main, aside { max-width: 560px; margin: auto; padding: 0 16px }
+main { padding-block: clamp(22px, 6vh, 62px) 24px }
+header, footer, .file, .legend, dl div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px }
+header, footer, dt, p, .legend, .metrics, .sub { color: var(--muted) }
+header, footer { flex-wrap: wrap; font-size: 13px; margin: 0 2px 12px }
+article { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: clamp(18px, 5vw, 28px) }
+.live { --accent: var(--green) } .active { --accent: var(--blue) } .notice { --accent: var(--amber) }
+h1, h2, dl, dd, ul { margin: 0 }
+h1 { font-size: 23px; letter-spacing: -.35px; line-height: 1.3 }
+h1::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); margin-right: 10px; vertical-align: 2px }
+p { font-size: 14px; margin: 6px 0 20px }
+h2 { font-size: 16px; font-weight: 600 }
+strong { color: var(--blue); font-size: 19px; font-weight: 600 }
+.past strong { color: var(--green); font-size: 13px }
+progress { width: 100%; height: 8px; border: 0; background: var(--track); border-radius: 6px; overflow: hidden; appearance: none; display: block; margin: 10px 0 }
+progress::-webkit-progress-bar { background: var(--track) }
+progress::-webkit-progress-value { background: var(--blue); border-radius: 6px }
+progress::-moz-progress-bar { background: var(--blue); border-radius: 6px }
+.transfer { border-top: 1px solid var(--line); padding: 18px 0 20px }
+.sub { margin-top: 6px; font-size: 13px }
+.metrics { display: grid; grid-template-columns: 1fr 1fr; font-size: 13px; margin-top: 18px }
+.metrics div + div { border-left: 1px solid var(--line); padding-left: clamp(12px, 4vw, 24px) }
+.metrics b { color: var(--text); display: block; margin-top: 3px; font-size: clamp(17px, 4.6vw, 22px); font-weight: 600 }
+.legend { font-size: 13px; margin: 20px 0 7px }
+.legend a { color: inherit; font-size: 12px }
+ul { padding: 0; list-style: none }
+li, .columns { display: grid; grid-template-columns: minmax(0, 1fr) 100px 82px; align-items: center; column-gap: 8px; font-size: 13px; text-align: right; padding: 5px 0 }
+.columns { font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line) }
+.past li { grid-template-columns: minmax(0, 1fr) auto }
+li .endpoint, .columns span:first-child { text-align: left; overflow-wrap: anywhere }
+li .rate { font-weight: 500; white-space: nowrap }
+li .amount { color: var(--muted); white-space: nowrap }
+.tag { display: inline-block; font-size: 11px; color: var(--green); background: var(--tag); margin-left: 6px; border-radius: 5px; padding: 1px 5px; white-space: nowrap }
+.waiting { background: var(--bg); color: var(--muted) }
+dl { font-size: 14px }
+dl div { padding: 11px 0; border-top: 1px solid var(--line) }
+dl div:last-child { padding-bottom: 0 }
+dd { text-align: right }
+footer { margin: 14px 2px 0 }
+a { color: var(--blue); text-underline-offset: 3px }
+aside { display: none; color: var(--amber); margin-top: 18px; font-size: 14px }
+.offline aside { display: block }
+.offline .current .metrics, .offline .current ul, .offline .current .legend, .offline .columns { display: none }
+@media (max-width: 510px) {
+  .columns { display: none }
+  .current li { grid-template-columns: minmax(0, 1fr) auto; border-top: 1px solid var(--line) }
+  .current .endpoint { grid-row: span 2 }
+  .current .amount { grid-column: 2; font-size: 12px }
+  .current .amount::before { content: "累计 " }
+}
+@media (max-width: 390px) {
+  li, .sub, dl { font-size: 12px } .metrics b { font-size: 16px }
+  header, footer { font-size: 12px }
+}
+</style>
+</head>
+<body>
+<aside role="status">刷新失败，显示上次进度。正在重新连接…</aside>
+<main data-delay="$delay">
+  <header><span>QQ 农场 · 发布状态</span><span>每 $delay 秒自动刷新</span></header>
+  <article class="$tone">
+    <h1>$title</h1>
+    <p>$text</p>
+    $panel
+    <dl>$fields</dl>
+  </article>
+  <footer>时间均为北京时间<a href="https://github.com/$repo/actions/$link">查看构建记录 ↗</a></footer>
+</main>
+<script nonce="$nonce">
+let view = document.querySelector('main')
+async function refresh() {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 6500)
+  try {
+    const res = await fetch('/deploy', {
+      signal: controller.signal, cache: 'no-store', credentials: 'omit', redirect: 'error'
+    })
+    if (!res.ok) throw Error()
+    const page = new DOMParser().parseFromString(await res.text(), 'text/html')
+    const next = page.querySelector('main[data-delay]')
+    if (!next) throw Error()
+    if (!view.isEqualNode(next)) {
+      view.replaceWith(next)
+      view = next
+    }
+    document.title = page.title
+    document.body.classList.remove('offline')
+  } catch {
+    document.body.classList.add('offline')
+  } finally {
+    clearTimeout(timeout)
+    setTimeout(refresh, Number(view.dataset.delay) * 1000)
+  }
+}
+setTimeout(refresh, $delay * 1000)
+</script>
+</body>
+</html>

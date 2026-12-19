@@ -4,12 +4,13 @@ import hmac
 import http.server
 import json
 import os
+import secrets
 import socket
 import socketserver
 import tempfile
 from pathlib import Path
 
-from github_release import REPO, SHA, WORKFLOW
+from release_config import REPO, SHA, WORKFLOW
 import release_status
 
 MAX_BODY = 4 << 20
@@ -52,14 +53,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.partition("?")[0] not in ("/deploy", "/deploy/"):
             return self.send_error(404)
-        body = release_status.page(REPO)
+        nonce = secrets.token_urlsafe(18)
+        body = release_status.page(REPO, nonce)
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy",
+                         f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; "
+                         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)

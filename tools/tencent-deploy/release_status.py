@@ -6,10 +6,14 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from string import Template
+
+from release_config import DIRECT, FILES, PROVIDER, PUBLIC_HOSTS, SHA
 
 FILE = Path("/var/lib/qq-farm-release/status.json")
 marker = None  # Only the locked deployment command may enable writes.
 CN = timezone(timedelta(hours=8))
+COMPLETED_PHASES = ("check", "unpack", "import", "backup", "switch", "health", "live")
 
 STEPS = {
     "build": "已收到推送，等待 GitHub Actions 完成构建和打包。",
@@ -40,11 +44,11 @@ def snapshot():
     try:
         data = json.loads(FILE.read_bytes())
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
-def report(phase, target=None, run_id=None, kind=None, parts=None):
+def report(phase, target=None, run_id=None, kind=None, parts=None, transfer=None):
     if marker is None:
         return
     # Reporting must never block a release or its rollback.
@@ -53,12 +57,19 @@ def report(phase, target=None, run_id=None, kind=None, parts=None):
         live = marker.read_text().strip()
         prev = snapshot()
         target = target or prev.get("target") or live
-        same = target == prev.get("target")
+        same = target == prev.get("target") and (not run_id or prev.get("run") in (None, run_id))
         data = dict(phase=phase, live=live, live_at=int(marker.stat().st_mtime),
                     target=target, updated=now, parts=parts,
                     started=prev.get("started", now) if same else now,
                     run=run_id or (prev.get("run") if same else None),
                     kind=kind or (prev.get("kind") if same else None))
+        if phase == "download" and transfer is not None:
+            data["transfer"] = transfer
+        elif same and phase in COMPLETED_PHASES:
+            # A subsequent status check must never turn a past rate into a live reading.
+            previous = prev.get("transfer")
+            if isinstance(previous, dict) and previous.get("state") == "verified":
+                data["transfer"] = previous
         with tempfile.NamedTemporaryFile(dir=FILE.parent, delete=False) as tmp:
             tmp.write(json.dumps(data).encode())
         os.chmod(tmp.name, 0o644)
@@ -72,22 +83,146 @@ def stamp(value):
 
 
 def short(value):
-    return value[:9] if isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) else "—"
+    return value[:9] if isinstance(value, str) and SHA.fullmatch(value) else "—"
 
 
-def page(repo):
+def size_text(value):
+    for divisor, unit in ((1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")):
+        if value >= divisor:
+            return f"{value / divisor:.2f} {unit}"
+    return f"{value} B"
+
+
+def duration(seconds):
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours} 小时 {minutes} 分钟"
+    return f"{minutes} 分 {seconds:02} 秒" if minutes else f"{seconds} 秒"
+
+
+def valid_transfer(t):
+    """Only display known file labels and reviewed domains, even with a broken status file."""
+    if (not isinstance(t, dict) or not isinstance(t.get("name"), str) or t["name"] not in FILES
+            or t.get("state") not in ("probing", "receiving", "verifying", "verified")
+            or not isinstance(t.get("nodes"), list) or len(t["nodes"]) > len(PUBLIC_HOSTS)):
+        return False
+    if not all(type(t.get(k)) is int and 0 <= t[k] <= 1 << 30 for k in ("size", "resumed", "elapsed_ms")):
+        return False
+    seen = set()
+    received = t["resumed"]
+    for node in t["nodes"]:
+        if not isinstance(node, dict):
+            return False
+        host = node.get("host")
+        if not isinstance(host, str) or host not in PUBLIC_HOSTS or host in seen:
+            return False
+        if not all(type(node.get(k)) is int and 0 <= node[k] <= 1 << 40 for k in ("bytes", "rate", "active")):
+            return False
+        seen.add(host)
+        received += node["bytes"]
+    return (0 < t["size"] and received <= t["size"]
+            and (t["state"] not in ("verifying", "verified") or received == t["size"]))
+
+
+def transfer_panel(t, phase, age, parts):
+    if not valid_transfer(t):
+        return ""
+    finished = t["state"] == "verified"
+    if phase != "download" and (not finished or phase not in COMPLETED_PHASES):
+        return ""
+    size, resumed = t["size"], t["resumed"]
+    nodes = sorted(t["nodes"], key=lambda n: (not n["active"], -n["bytes"], n["host"]))
+    received = sum(n["bytes"] for n in nodes)
+    done = resumed + received
+    percent = done * 100 // size
+    rate = sum(n["rate"] for n in nodes)
+    elapsed = t["elapsed_ms"]
+    stale = not finished and age > 5
+    label = FILES[t["name"]]
+    extra = []
+    bar = ""
+    if finished:
+        heading, first, second = f"最近下载 · {label}", "平均速度", "下载用时"
+        speed = size_text(received * 1000 // max(1, elapsed)) + "/s" if received else "本地复用"
+        timing = duration((elapsed + 999) // 1000) if elapsed >= 1000 else "不到 1 秒"
+        extra.append(size_text(size) + " · 已通过 SHA-256 校验")
+    else:
+        heading, first, second = label, "当前下载速度", "本文件预计剩余"
+        speed, timing = "采样中", "估算中"
+        if stale:
+            speed, timing = "等待更新", "—"
+        elif t["state"] == "probing":
+            speed, timing = "正在测速", "—"
+        elif done == size:
+            speed, timing = "正在校验", "已下载"
+        elif rate > 0:
+            speed = size_text(rate) + "/s"
+            timing = "约 " + duration((size - done + rate - 1) // rate)
+        elif elapsed > 2000:
+            speed, timing = "0 B/s", "等待数据"
+        extra.append(f"{size_text(done)} / {size_text(size)}")
+        if parts:
+            extra.append(f"{parts} 个分块")
+        bar = (f'<progress value="{done}" max="{size}" aria-label="下载进度">{percent}%</progress>')
+    if resumed:
+        extra.append("已复用 " + size_text(resumed))
+    entries = []
+    for node in nodes:
+        host = node["host"]
+        route = "GitHub 直连" if host in DIRECT else host
+        active = not finished and not stale and node["active"] > 0
+        if not active and not node["bytes"]:
+            continue
+        badge = recent = ""
+        if not finished:
+            label = "已用"
+            if active:
+                label = "传输中" if node["rate"] else "连接中" if not node["bytes"] else "等待中"
+            style = "tag" if active and node["rate"] else "tag waiting"
+            badge = f'<span class="{style}">{label}</span>'
+            rate_text = size_text(node["rate"]) + "/s" if node["rate"] and not stale else "—"
+            recent = f'<b class="rate">{rate_text}</b>'
+        entries.append(f'<li><span class="endpoint">{route}{badge}</span>{recent}'
+                       f'<span class="amount">{size_text(node["bytes"])}</span></li>')
+    routes = ""
+    if entries:
+        caption = "使用的线路" if finished else "下载线路"
+        source = (f'<a href="{PROVIDER}" rel="noreferrer">节点由 MirrorHub 提供</a>'
+                  if any(n["host"] not in DIRECT for n in nodes) else "")
+        labels = "" if finished else '<div class="columns"><span>节点</span><span>近 6 秒均速</span><span>累计下载</span></div>'
+        routes = f'<div class="legend">{caption}{source}</div>{labels}<ul>{"".join(entries)}</ul>'
+    right = "已校验" if finished else f"{percent}%"
+    return f"""<section class="transfer {'past' if finished else 'current'}" aria-label="下载详情">
+<div class="file"><h2>{heading}</h2><strong>{right}</strong></div>{bar}
+<div class="sub">{' · '.join(extra)}</div>
+<div class="metrics"><div>{first}<b>{speed}</b></div><div>{second}<b>{timing}</b></div></div>
+{routes}</section>"""
+
+
+def page(repo, nonce=""):
     data, now = snapshot(), int(time.time())
     phase, updated = data.get("phase"), data.get("updated")
     if (not isinstance(phase, str) or type(updated) is not int
-            or now - updated > (2400 if phase in STEPS else 720)):
+            or not 0 <= now - updated <= (2400 if phase in STEPS else 720)):
         phase = "stale"
     active = phase in STEPS
-    delay = 4 if active else 15
-    color = "#147653" if phase == "live" else "#1566be" if active else "#a15008"
+    delay = 2 if phase == "download" else 4 if active else 15
+    tone = "live" if phase == "live" else "active" if active else "notice"
     title, text = ("正在发布", STEPS[phase]) if active else RESULTS.get(phase, RESULTS["stale"])
     parts = data.get("parts")
-    if phase == "download" and isinstance(parts, list) and len(parts) == 2 and all(type(n) is int for n in parts):
-        text += f" 已完成 {parts[0]} / {parts[1]} 个分块。"
+    blocks = ""
+    if (phase == "download" and isinstance(parts, list) and len(parts) == 2
+            and all(type(n) is int for n in parts) and 0 <= parts[0] <= parts[1] <= 128):
+        blocks = f"{parts[0]} / {parts[1]}"
+    panel = transfer_panel(data.get("transfer"), phase, now - updated, blocks) if phase != "stale" else ""
+    if panel and phase == "download":
+        if data["transfer"]["state"] == "verified":
+            title, text = "下载完成", "文件已通过校验，正在准备下一步。"
+        else:
+            title, text = "正在下载", "速度按近 6 秒的传输量计算，剩余时间不含校验和上线。"
+    elif blocks:
+        text += f" 已完成 {blocks} 个分块。"
     rows = []
     target, live = short(data.get("target")), short(data.get("live"))
     if target != live and target != "—":
@@ -96,25 +231,12 @@ def page(repo):
         rows.append(("发布内容", "网页热更新" if data["kind"] == "web" else "应用镜像和网页"))
     start = data.get("started")
     if active and type(start) is int and 0 < start <= now:
-        minutes, seconds = divmod(now - start, 60)
-        rows.append(("已用时间", f"{minutes} 分 {seconds:02} 秒" if minutes else f"{seconds} 秒"))
+        rows.append(("发布已用时间", duration(now - start)))
     rows.extend([("最近上线版本", live), ("上线时间", stamp(data.get("live_at"))),
                  ("状态更新", stamp(updated))])
     fields = "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in rows)
     run = data.get("run")
-    link = f"runs/{run}" if type(run) is int and run > 0 else "workflows/farm-release.yml"
-    return f"""<!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="{delay}"><title>{title} · QQ 农场发布状态</title>
-<style>
-*{{box-sizing:border-box}}body{{margin:0;background:#f4f6f8;color:#172431;font:16px/1.6 system-ui,sans-serif}}
-main{{max-width:510px;margin:clamp(24px,10vh,96px) auto;padding:0 18px}}
-section{{background:white;border:1px solid #dfe4ea;border-radius:16px;padding:clamp(20px,5vw,30px)}}
-header,footer,dt,p{{color:#586779}}header,footer{{font-size:13px}}header{{margin:0 2px 12px}}
-h1{{margin:0;font-size:23px;letter-spacing:-.3px}}h1:before{{content:"";display:inline-block;width:11px;height:11px;border-radius:50%;background:{color};margin-right:10px}}
-p{{font-size:15px;margin:6px 0 22px}}dl{{margin:0;font-size:14px}}div{{display:flex;justify-content:space-between;border-top:1px solid #edf0f3;padding:11px 0;gap:10px}}
-dd{{margin:0;font-variant-numeric:tabular-nums}}footer{{margin:14px 2px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}}a{{color:#1664a5}}
-</style><main><header>QQ 农场 · 发布状态</header>
-<section><h1>{title}</h1><p>{text}</p><dl>{fields}</dl></section>
-<footer>北京时间 · 每 {delay} 秒自动刷新<a href="https://github.com/{repo}/actions/{link}">查看构建记录 ↗</a></footer>
-</main></html>""".encode()
+    link = f"runs/{run}" if type(run) is int and 0 < run < 10**19 else "workflows/farm-release.yml"
+    template = Template(Path(__file__).with_name("release_status.html").read_text(encoding="utf-8"))
+    return template.substitute(title=title, tone=tone, text=text, panel=panel, fields=fields,
+                               delay=delay, repo=repo, link=link, nonce=nonce).encode()

@@ -6,13 +6,10 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 
+from release_config import LEGACY, PREFERRED, PROVIDER, REVIEWED
+
 # MirrorHub is a health signal, never an authority for URLs, redirects or file hashes.
 CATALOG = "https://raw.githubusercontent.com/mihsian77/MirrorHub/main/mirrors.json"
-PROVIDER = "https://github.com/mihsian77/MirrorHub"
-PREFERRED = ("edgeone.gh-proxy.org", "axisnow.gh-proxy.org")
-LEGACY = ("gh-proxy.com", "ghproxy.net")
-REVIEWED = (*PREFERRED, "gh.monlor.com", "ghproxy.vip", "ghproxy.stevenzxs.cn",
-            "gh-proxy.org", "cdn.gh-proxy.org", "v4.gh-proxy.org", *LEGACY)
 REFRESH = 6 * 3600
 MAX_AGE = 48 * 3600
 MAX_BYTES = 256 << 10

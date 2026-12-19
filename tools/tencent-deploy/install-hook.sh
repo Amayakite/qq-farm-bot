@@ -37,7 +37,7 @@ Path(sys.argv[2]).write_text(src)
 PY
 docker exec -i caddy caddy validate --config - --adapter caddyfile < "$backup/candidate" > "$backup/validate.log" 2>&1
 install -d -m 755 "$app"
-install -m 644 "$src/"{webhook,github_release,package_release,release_status}.py "$app/"
+install -m 644 "$src/"{webhook,release_config,release_status}.py "$src/release_status.html" "$app/"
 install -m 644 "$src/"qq-farm-hook.{service,socket} "$units/"
 systemctl daemon-reload
 systemctl enable --now qq-farm-hook.socket

@@ -16,12 +16,11 @@ from urllib.parse import urlsplit
 
 import mirror_pool as mirrors
 from package_release import file_hashes
+from release_config import REPO, SHA, WORKFLOW
+from download_progress import DownloadProgress
 import release_status as status
 
-REPO = "Amayakite/qq-farm-bot"
-WORKFLOW = ".github/workflows/farm-release.yml"
 API = f"https://api.github.com/repos/{REPO}"
-SHA = re.compile("[0-9a-f]{40}")
 HEX256 = re.compile("[0-9a-f]{64}")
 LIMITS = {"release.json": 16384, "web.tar.gz": 160 << 20, "activity-assets.tar.gz": 256 << 20,
           "linux-amd64.tar.gz": 900 << 20}
@@ -133,7 +132,7 @@ def assets_for(commit):
     return assets
 
 
-def copy_verified(incoming, dest, asset):
+def copy_verified(incoming, dest, asset, progress, host):
     digest = hashlib.sha256()
     size = 0
     until = time.monotonic() + min(1200, 120 + asset["size"] / 65536)
@@ -146,6 +145,8 @@ def copy_verified(incoming, dest, asset):
             require(size <= asset["size"] and time.monotonic() < until, "Oversized or stalled asset")
             digest.update(chunk)
             out.write(chunk)
+            progress.add(host, len(chunk))
+            progress.publish("receiving", (host,))
     require(size == asset["size"] and "sha256:" + digest.hexdigest() == asset["digest"],
             "Size or SHA-256 mismatch")
 
@@ -176,7 +177,7 @@ def range_sources(asset, folder):
             for host in dict.fromkeys(selected)]
 
 
-def read_range(route, offset, end, size, deadline, part=None):
+def read_range(route, offset, end, size, deadline, part=None, progress=None):
     """Measure the complete response, including connection time. Probes never write data."""
     started = time.monotonic()
     probe = part is None
@@ -205,6 +206,8 @@ def read_range(route, offset, end, size, deadline, part=None):
                 require(chunk and len(chunk) <= length - received, "Invalid range body")
                 if not probe:
                     out.write(chunk)
+                    if progress is not None:
+                        progress.add(route.host, len(chunk))
                 received += len(chunk)
                 window_bytes += len(chunk)
                 elapsed = now - window_start
@@ -260,16 +263,24 @@ def ranged_download(sources, asset, tmp):
     identity.write_text(asset["digest"])
     starts = range(0, size, block)
     pending = deque()
+    resumed = 0
     for start in starts:
         part = parts / str(start)
         length = min(block, size - start)
-        if part.exists() and part.stat().st_size > length:
+        saved = part.stat().st_size if part.exists() else 0
+        if saved > length:
             part.unlink()
-        if not part.exists() or part.stat().st_size < length:
+            saved = 0
+        resumed += saved
+        if saved < length:
             pending.append(start)
     count = len(starts) - len(pending)
-    status.report("download", parts=(count, len(starts)))
-    routes = [mirrors.Route(host, url) for host, url in sources]
+    progress = DownloadProgress(asset, resumed)
+    if pending:
+        progress.publish("probing", parts=(count, len(starts)))
+        if sources is None:
+            sources = range_sources(asset, tmp.parent)
+    routes = [mirrors.Route(host, url) for host, url in sources or ()]
     deadline = time.monotonic() + 1200
     failures = 0
     running = {}
@@ -288,9 +299,10 @@ def ranged_download(sources, asset, tmp):
                 end = min(size, start + block) - 1
                 route = mirrors.choose(routes)
                 route.busy += 1
-                future = pool.submit(read_range, route, offset, end, size, deadline, part)
+                future = pool.submit(read_range, route, offset, end, size, deadline, part, progress)
                 running[future] = (start, route)
-            done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            progress.publish("receiving", (r.host for _, r in running.values()), (count, len(starts)))
+            done, _ = concurrent.futures.wait(running, timeout=1, return_when=concurrent.futures.FIRST_COMPLETED)
             for future in done:
                 start, route = running.pop(future)
                 route.busy -= 1
@@ -314,15 +326,16 @@ def ranged_download(sources, asset, tmp):
                 route.success(speed)
                 failures = 0
                 count += 1
-                status.report("download", parts=(count, len(starts)))
                 if count % 10 == 0:
                     print(f"{asset['name']}: {count}/{len(starts)} ranges complete", flush=True)
+    progress.publish("verifying", parts=(count, len(starts)))
     with tmp.open("xb") as target:
         for start in starts:
             with (parts / str(start)).open("rb") as src:
                 shutil.copyfileobj(src, target)
     shutil.rmtree(parts)
     require(has_digest(tmp, asset), "Combined SHA-256 mismatch")
+    progress.publish("verified", parts=(count, len(starts)))
     summary = ", ".join(f"{r.host}={r.completed}" for r in routes if r.completed)
     print(f"{asset['name']}: verified ranges by host: {summary or 'resumed from disk'}", flush=True)
 
@@ -346,7 +359,7 @@ def download(asset, folder):
         started = time.monotonic()
         try:
             # Range retries and redirects never consume the GitHub REST rate limit.
-            ranged_download(range_sources(asset, folder), asset, tmp)
+            ranged_download(None, asset, tmp)
             tmp.replace(dest)
             print(f"{name}: verified {asset['size']} bytes in {time.monotonic() - started:.1f}s", flush=True)
             return dest
@@ -356,12 +369,15 @@ def download(asset, folder):
     sources.append(("api.github.com", API + "/releases/assets/" + str(asset["id"])))
     for host, url in sources:
         try:
+            progress = DownloadProgress(asset)
+            progress.publish("receiving", (host,))
             request = urllib.request.Request(url, headers={**HEADERS, "Accept": "application/octet-stream"})
             timeout = 20 if host == "api.github.com" else 8
             with opener(allowed_hosts(host)).open(request, timeout=timeout) as response:
                 require(response.status == 200, "Unexpected download response")
-                copy_verified(response, tmp, asset)
+                copy_verified(response, tmp, asset, progress, host)
             tmp.replace(dest)
+            progress.publish("verified")
             if tmp.with_suffix(".ranges").is_dir():
                 shutil.rmtree(tmp.with_suffix(".ranges"))
             print(f"{name}: verified {asset['size']} bytes from {host}", flush=True)

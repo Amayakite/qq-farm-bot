@@ -18,7 +18,7 @@ for file in "$base/update.sh" "$base/deploy-origin" "$base/ci-pull" "$units/"qq-
 done
 install -d -m 700 "$base/ci-pull"
 install -d -m 755 /var/lib/qq-farm-release
-for file in release_status.py deploy.py mirror_pool.py github_release.py package_release.py; do
+for file in release_config.py release_status.py download_progress.py deploy.py mirror_pool.py github_release.py package_release.py; do
     install -m 600 "$src/$file" "$base/ci-pull/$file"
 done
 if [[ ! -f /var/lib/qq-farm-release/status.json ]]; then
