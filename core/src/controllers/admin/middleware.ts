@@ -130,7 +130,7 @@ function getAccountIds(ctx: AdminContext, auth?: AuthContext | null): string[] {
 
 const isSoftRuntimeError = (err: any): boolean => {
     const message = String(typeof err === 'string' ? err : err?.message || '');
-    return message === '账号未运行' || message === 'API Timeout';
+    return /^(?:账号未运行|账号未连接|账号已离线|账号未上线|账号正在启动|Worker 未就绪|API Timeout)$/.test(message.trim());
 };
 
 function isGatewayProtocolError(err: any): boolean {

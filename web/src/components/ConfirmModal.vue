@@ -12,6 +12,7 @@ const props = defineProps<{
   type?: 'danger' | 'primary'
   isAlert?: boolean
   loading?: boolean
+  confirmDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -58,6 +59,7 @@ function handleShowChange(show: boolean) {
           <BaseButton
             :variant="type === 'danger' ? 'danger' : 'primary'"
             :loading="loading"
+            :disabled="confirmDisabled"
             @click="emit('confirm')"
           >
             {{ confirmText || '确定' }}
@@ -78,5 +80,13 @@ function handleShowChange(show: boolean) {
   white-space: pre-line;
   color: var(--n-text-color);
   line-height: 1.65;
+}
+@media (max-width: 600px) {
+  .confirm-card {
+    width: 100%;
+    margin: auto auto 0 !important;
+    border-radius: 20px 20px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }
 </style>

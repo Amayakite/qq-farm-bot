@@ -94,6 +94,11 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         close_friend_auto_firework_reserve: 0,
         close_friend_auto_claim_reward: false,
         friend_recall_auto_claim: false,
+        travel_auto_preferred_dog: '',
+        bag_smart: false,
+        plum_auto_plant: false,
+        rare_shop_reward_ids: [],
+        mystery_shop_reward_ids: [],
         plum_auto_claim_seed: false,
         plum_auto_brew_sell: false,
         travel_auto_enabled: false,
@@ -135,6 +140,14 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         mystery_shop_allow_diamond: false,
         mystery_shop_arrival_notify: false,
         mystery_shop_purchase_notify: false,
+        // 稀有商店：每天自动看一次广告换架，默认只花金币，钻石位需要单独开启。
+        rare_shop_auto_refresh: false,
+        rare_shop_allow_gold: true,
+        rare_shop_allow_diamond: false,
+        rare_shop_purchase_notify: false,
+        rare_shop_execute_time: '',
+        rare_shop_stagger_minutes: 0,
+        rare_shop_only_missing_illustrated: false,
         sell: true,
         fertilizer: 'none',
         fertilizer_multi_season: true,
@@ -363,7 +376,7 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             automation[key] = normalizeFertilizerLandTypes(srcAutomation[key], DEFAULT_FERTILIZER_LAND_TYPES);
             continue;
         }
-        if (key === 'close_friend_auto_gids' || key === 'travel_auto_invite_uids' || key === 'travel_auto_accept_uids') {
+        if (key === 'rare_shop_reward_ids' || key === 'mystery_shop_reward_ids' || key === 'close_friend_auto_gids' || key === 'travel_auto_invite_uids' || key === 'travel_auto_accept_uids') {
             automation[key] = Array.isArray(srcAutomation[key]) ? [...srcAutomation[key]] : [];
             continue;
         }
@@ -454,6 +467,18 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 cfg.automation[k] = n;
             } else if (k === 'close_friend_auto_interval_minutes') {
                 cfg.automation[k] = Math.max(5, Math.min(1440, Number.parseInt(String(v), 10) || 30));
+            } else if (k === 'rare_shop_reward_ids' || k === 'mystery_shop_reward_ids') {
+                if (!Array.isArray(v) || v.some(id => !/^[1-9]\d{0,9}$/.test(String(id))))
+                    throw Object.assign(new Error('商品编号应为正整数'), { code: 'INVALID_CONFIG' });
+                cfg.automation[k] = [...new Set(v.map(String))];
+            } else if (k === 'travel_auto_preferred_dog') {
+                cfg.automation[k] = /^[1-9]\d{0,18}$/.test(String(v)) ? String(v) : '';
+            } else if (k === 'rare_shop_execute_time') {
+                cfg.automation[k] = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : '';
+            } else if (k === 'rare_shop_stagger_minutes') {
+                cfg.automation[k] = Math.min(59, Math.max(0, Math.floor(Number(v) || 0)));
+            } else if (k === 'bag_smart' || k.startsWith('rare_shop_')) {
+                (cfg.automation as any)[k] = v === true;
             } else if (k === 'close_friend_auto_gids' || k === 'travel_auto_invite_uids' || k === 'travel_auto_accept_uids') {
                 cfg.automation[k] = Array.isArray(v)
                     ? [...new Set(v.filter(gid => typeof gid === 'string' || Number.isSafeInteger(gid)).map(gid => String(gid).trim()).filter(gid => /^[1-9]\d{0,18}$/.test(gid) && BigInt(gid) <= 9223372036854775807n))].slice(0, 50)

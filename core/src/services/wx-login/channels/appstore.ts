@@ -43,9 +43,9 @@ export function newAppStoreGuid(): string {
  * （负载 {"guid":"<guid>","type":2}），收到 PONG 才算激活。
  * 未注册的 guid 在 OAuth 回调会被网关直接拒绝（403 / -107）。
  */
-export async function registerAppStoreGuid(guid: string, timeoutMs = GUID_REGISTER_TIMEOUT_MS, signal?: AbortSignal): Promise<void> {
+export async function registerAppStoreGuid(guid: string, timeoutMs = GUID_REGISTER_TIMEOUT_MS, signal?: AbortSignal, hold = false) {
     const payload = JSON.stringify({ guid, type: 2 });
-    await wsPing(SUBSCRIBE_URL, payload, timeoutMs, signal);
+    return wsPing(SUBSCRIBE_URL, payload, timeoutMs, signal, hold);
 }
 
 /** 可注入的 guid 注册入口：运行时走真实 WebSocket，测试里替换成桩。 */
@@ -181,14 +181,15 @@ export const appstoreChannel: ScanChannel = {
 
     async buildOAuth(signal?: AbortSignal): Promise<OAuthSpec> {
         let guid = newAppStoreGuid();
+        let release: (() => void) | undefined;
         try {
-            await guidRegistrar.current(guid, GUID_REGISTER_TIMEOUT_MS, signal);
+            release = await guidRegistrar.current(guid, GUID_REGISTER_TIMEOUT_MS, signal, true);
         } catch (error) {
             // Only retry transient failures before requesting a QR. Never replay authorization.
             if (signal?.aborted || !(error instanceof GuidRegistrationError)
                 || !['connection', 'closed', 'timeout'].includes(error.reason)) throw error;
             guid = newAppStoreGuid();
-            await guidRegistrar.current(guid, GUID_REGISTER_TIMEOUT_MS, signal);
+            release = await guidRegistrar.current(guid, GUID_REGISTER_TIMEOUT_MS, signal, true);
         }
         const params = new URLSearchParams({
             appid: APPSTORE_APP_ID,
@@ -199,7 +200,7 @@ export const appstoreChannel: ScanChannel = {
             fast_login: '1',
             self_redirect: 'true',
         });
-        return { url: `https://open.weixin.qq.com/connect/qrconnect?${params.toString()}`, state: guid };
+        return { url: `https://open.weixin.qq.com/connect/qrconnect?${params.toString()}`, state: guid, release };
     },
 
     async exchange(code: string, ctx: ExchangeContext): Promise<ChannelCredential> {

@@ -141,7 +141,7 @@ function getRoutineState(): any {
         || RANCH_SWITCH_KEYS.some((key: string) => ![
             'ranch_task', 'ranch_illustrated', 'ranch_share', 'ranch_daily_benefit', 'ranch_activate_shed', 'ranch_grass_buy',
             'ranch_market_organic', 'ranch_market_all', ...RANCH_MARKET_SWITCH_KEYS, 'ranch_friend_enabled', ...Object.values(FRIEND_CONTROLS),
-            'ranch_fill_normal', 'ranch_fill_organic',
+            'ranch_fill_normal', 'ranch_fill_organic', 'ranch_lab_paid', 'ranch_market_discount_only',
         ].includes(key) && auto[key]);
     const routineDue = work || auto.ranch_activate_shed && shedCheckPending || auto.ranch_illustrated && pendingBookKinds.size > 0
         || auto.ranch_task && due(daily.getTaskRoutineState()) || auto.ranch_share && due(daily.getShareRoutineState())
@@ -256,7 +256,8 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 try {
                     const quote = await prepareAction(action, input, feedStage, auto);
                     label = quote.label;
-                    if (quote.skipped || currency && quote.costItems.some((cost: any) => cost.id !== currency)
+                    if (quote.skipped || (action === 'research' && !enabled('ranch_lab_paid') && quote.costItems.some((cost: any) => Number(cost.id) === 1002))
+                        || currency && quote.costItems.some((cost: any) => cost.id !== currency)
                         || action === 'exchange' && (quote.costItems.length !== 1 || quote.costItems[0].count !== input.totalPrice
                             || quote.rewards[0]?.count !== input.totalReward)
                         || expectedRewardId !== undefined && (quote.rewards.length !== 1 || Number(quote.rewards[0].id) !== expectedRewardId)) {
@@ -333,6 +334,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                         if (!isMarketCurrencyEnabled(auto, currencyId)) continue;
                         const toggle = auto.ranch_market_all ? 'ranch_market_all' : key;
                         const goods = current.goods.filter((entry: any) => entry.available && Number(entry.price.id) === currencyId
+                            && (!auto.ranch_market_discount_only || currencyId !== 1008 || !rewardPriority.includes(Number(entry.reward.id)) || entry.discounted)
                             && (auto.ranch_market_all || rewardPriority.includes(Number(entry.reward.id))));
                         if (!auto.ranch_market_all) goods.sort((a: any, b: any) => rewardPriority.indexOf(Number(a.reward.id)) - rewardPriority.indexOf(Number(b.reward.id)));
                         for (const good of goods) {
@@ -373,6 +375,45 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                             await act('ranch_upgrade', 'upgrade', { facilityId: facility.id }, 1007);
                         }
                     }
+                }
+            });
+
+            await phase('lab', async () => {
+                if (!enabled('ranch_lab_auto')) return;
+                const lab = require('./lab');
+                const info = await lab.getLabInfo(raw);
+                if (!info.active || info.remaining <= 0) return;
+                const plan = lab.buildLabAutoPlan(info.animals);
+                const used = Number(info.freeUsed || 0) + Number(info.paidUsed || 0);
+                const total = Number(info.freeTotal || 0) + Number(info.paidTotal || 0);
+                for (let index = used; index < plan.length && index < total; index++) {
+                    const target = plan[index];
+                    if (!target) break;
+                    checkpoint();
+                    const progressed = await act('ranch_lab_auto', 'research', { animalId: target.id }, undefined,
+                        `lab:${info.resetTimeMs}:${index}`, Number(target.shineItemId));
+                    if (!progressed) break;
+                }
+            });
+
+            await phase('decor-place', async () => {
+                if (!enabled('ranch_decor_place')) return;
+                const decor = require('./decor');
+                const panel = await decor.getRanchDecorPanel(raw);
+                let remaining = panel.limit - panel.placedCount;
+                if (remaining <= 0 || !panel.available.length) return;
+                for (const candidate of decor.sortPlaceCandidates(panel.available)) {
+                    if (remaining <= 0) break;
+                    if (await act('ranch_decor_place', 'placeDecor', { uid: candidate.uid })) remaining--;
+                }
+            });
+
+            await phase('decor-gift', async () => {
+                if (!enabled('ranch_decor_gift')) return;
+                const decor = require('./decor');
+                const panel = await decor.getRanchDecorPanel(raw);
+                for (const entry of panel.placed.filter((row: any) => row.pendingGifts > 0)) {
+                    await act('ranch_decor_gift', 'claimDecorReward', { slot: entry.slot });
                 }
             });
 

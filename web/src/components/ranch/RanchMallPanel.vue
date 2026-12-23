@@ -48,6 +48,8 @@ function selectSegment(key: number | 'all') {
 }
 
 interface RanchGood {
+  originalPrice?: number
+  discounted?: boolean
   id: string
   name?: string
   reward: RanchItem
@@ -227,6 +229,7 @@ function priceCaption(good: RanchGood | null) {
               <strong v-if="good.free" class="goods-price__free">免费</strong>
               <template v-else>
                 <CommerceItemImage :src="good.price.image" :alt="good.price.name" size="sm" />
+                <del v-if="good.discounted" class="text-xs opacity-65">{{ formatCount(good.originalPrice) }}</del>
                 <strong :title="good.price.name">{{ formatCount(good.price.count) }}</strong>
               </template>
             </div>

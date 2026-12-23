@@ -190,7 +190,7 @@ function runRanchRoutine(detached = false): Promise<void> {
         }
         const state = ranchAutomation.getRoutineState();
         if (state.doneToday || Date.now() < state.nextCheckAt) return;
-        await runWithRequestClass('friend', () => ranchAutomation.run({
+        await runWithRequestClass('farm', () => ranchAutomation.run({
             farmDeadline: () => Math.min(nextFarmRunAt, friendTaskRunning ? Date.now() : nextFriendRunAt),
             canContinue: () => loginReady && generation === runtimeGeneration && isGatewayHealthyForBusiness(getGatewayLoad()),
         }));
@@ -209,7 +209,7 @@ function queueIllustratedRoutine(): void {
     illustratedRoutineQueued = true;
     runExclusiveAutomationTask('illustrated_rewards', async () => {
         if (!canContinue() || !isGatewayIdleForLowPriority(getGatewayLoad())) return;
-        await runWithRequestClass('friend', () => illustratedAutomation.run({ canContinue }));
+        await runWithRequestClass('farm', () => illustratedAutomation.run({ canContinue }));
     }).catch((cause: any) => logWarn('图鉴', `自动领奖检查失败：${cause.message}`))
         .finally(() => { illustratedRoutineQueued = false; });
 }
@@ -539,6 +539,7 @@ function startBusinessLoops(): void {
     startUnifiedScheduler();
     startDailyRoutineTimer(false);
     startMysteryShopTimer();
+    startRareShopTimer();
     startYishuTimer(workerScheduler, () => loginReady);
     startSolarCalendarTimer();
     syncRewardTimers();
@@ -609,6 +610,37 @@ async function runSolarCalendarTick(): Promise<void> {
     } catch (e: any) {
         log('活动', `节令日历自动任务失败: ${e.message}`, { module: 'activity', event: '节令日历自动', result: 'error' });
     }
+}
+
+function stopRareShopTimer(): void {
+    workerScheduler.clear('rare_shop_interval');
+    workerScheduler.clear('rare_shop_after_save');
+}
+
+function runRareShopTick(): Promise<void> {
+    if (!loginReady) return Promise.resolve();
+    const {
+        isRareShopAutomationEnabled,
+        checkRareShopTick,
+    } = require('../services/rare-shop-auto');
+    if (!isRareShopAutomationEnabled(getAutomation())) return Promise.resolve();
+    return checkRareShopTick().then((result: any) => {
+        if (result.notifications?.length) {
+            sendToMaster({ type: 'push_notify', candidates: result.notifications });
+        }
+    });
+}
+
+function startRareShopTimer(): void {
+    const {
+        isRareShopAutomationEnabled,
+        RARE_SHOP_CHECK_INTERVAL_MS,
+    } = require('../services/rare-shop-auto');
+    stopRareShopTimer();
+    if (!loginReady || !isRareShopAutomationEnabled(getAutomation())) return;
+    workerScheduler.setIntervalTask('rare_shop_interval', RARE_SHOP_CHECK_INTERVAL_MS, () => {
+        runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
+    });
 }
 
 function stopSolarCalendarTimer(): void {
@@ -697,6 +729,12 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             }
 
             startMysteryShopTimer();
+            startRareShopTimer();
+            if (require('../services/rare-shop-auto').rareShopConfigChanged(prevAuto, nextAuto)) {
+                workerScheduler.setTimeoutTask('rare_shop_after_save', 800, () => {
+                    if (loginReady) runExclusiveAutomationTask('rare_shop', runRareShopTick).catch(() => null);
+                });
+            }
             startYishuTimer(workerScheduler, () => loginReady);
             startSolarCalendarTimer();
             syncRewardTimers();
@@ -1255,6 +1293,15 @@ async function handleApiCall(msg: any): Promise<void> {
                     break;
                 case 'purchaseMallProduct':
                     result = await require('../services/commerce').purchaseMallProduct(args[0], args[1], args[2], args[3]);
+                    break;
+                case 'getRareShop':
+                    result = await require('../services/commerce').getRareShop();
+                    break;
+                case 'refreshRareShop':
+                    result = await require('../services/commerce').refreshRareShop();
+                    break;
+                case 'purchaseRareShop':
+                    result = await require('../services/commerce').purchaseRareShop(args[0], args[1], args[2]);
                     break;
                 case 'getMysteryShop':
                     result = await require('../services/commerce').getMysteryShop();

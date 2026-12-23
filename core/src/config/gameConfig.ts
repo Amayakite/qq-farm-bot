@@ -23,6 +23,7 @@ interface PlantFruit {
 }
 
 interface PlantItem {
+    asset_name?: string;
     id: number;
     name: string;
     mutant_effect_plant: string | null;
@@ -193,6 +194,18 @@ function loadConfigs(): void {
         console.warn('[配置] 加载 RoleLevel.json 失败:', e.message);
     }
 
+    // 活动配置独立加载，增量表缺失时继续使用全量配置。
+    let eventPlants: any[] = [];
+    try {
+        const file = path.join(configDir, 'EventPlants.json');
+        if (fs.existsSync(file)) {
+            const entries = JSON.parse(fs.readFileSync(file, 'utf8'));
+            eventPlants = entries.filter((row: any) => row?.id > 0 && row.id !== 2020002 && row.seed_id !== 29999);
+        }
+    } catch (error: any) {
+        console.warn('[配置] 加载 EventPlants.json 失败:', error.message);
+    }
+
     // 加载植物配置
     try {
         const plantPath = path.join(configDir, 'Plant.json');
@@ -211,6 +224,65 @@ function loadConfigs(): void {
                 }
             }
             console.warn(`[配置] 已加载植物配置 (${plantConfig!.length} 种)`);
+        }
+        // 活动植物通常早于全量静态配置发布，用轻量增量表补齐植物/种子/果实三者关系。
+        // 全量表已存在的 ID 不覆盖（同名不同 ID 时以全量表为准）。
+        if (eventPlants.length) {
+            let merged = 0;
+            for (const entry of eventPlants) {
+                const plantId = Number(entry && entry.id) || 0;
+                const seedId = Number(entry && entry.seed_id) || 0;
+                if (plantId <= 0) continue;
+                const existing = plantMap.get(plantId);
+                // 已存在但缺 seed_id 的黄金形态/活动作物：只补种子与果实映射，不动原有资料。
+                if (existing) {
+                    if (!existing.seed_id && seedId > 0 && !seedToPlant.has(seedId)) {
+                        existing.seed_id = seedId;
+                        seedToPlant.set(seedId, existing);
+                        merged += 1;
+                    }
+                    continue;
+                }
+                if (seedId > 0 && seedToPlant.has(seedId)) continue;
+                const fruitId = Number(entry && entry.fruit_id) || 0;
+                // 活动表条目字段不全，补齐 PlantItem 必须有默认值的字段，
+                // 避免图鉴/展示层读 offsetPosition 等深层属性时报错。
+                const plant: PlantItem = {
+                    id: plantId,
+                    name: String(entry && entry.name || `植物${plantId}`),
+                    seed_id: seedId || null,
+                    fruit: { id: fruitId, count: Number(entry && entry.fruit_count) || 0 },
+                    asset_name: String(entry && entry.asset_name || ''),
+                    size: Math.max(1, Number(entry && entry.size) || 1),
+                    seasons: Number(entry && entry.seasons) || 1,
+                    grow_phases: String(entry && entry.grow_phases || ''),
+                    exp: Number(entry && entry.exp) || 0,
+                    mutant_effect_plant: (entry && entry.mutant_effect_plant) || null,
+                    land_level_need: Number(entry && entry.level) || 1,
+                    special_fruit: null,
+                    offsetPosition: { x: 0, y: 0 },
+                    mutantEffectScale: { x: 1, y: 1 },
+                    harvestOffsetPosition: { x: 0, y: 0 },
+                    harvestRandom: false,
+                    harvestAllSpineRes: null,
+                    harvestAllOffsetPosition: null,
+                    harvestAniName: '',
+                    all_state_spine: (entry && entry.all_state_spine) || null,
+                    mature_effect: '',
+                    mature_effect_offset: { x: 0, y: 0 },
+                    rare_plant_light_pos: null,
+                    exp_root: 0,
+                    exp_alter: 0,
+                    fruit_root: 0,
+                    fruit_alter: 0,
+                };
+                plantMap.set(plantId, plant);
+                if (seedId > 0) seedToPlant.set(seedId, plant);
+                if (fruitId > 0 && !fruitToPlant.has(fruitId)) fruitToPlant.set(fruitId, plant);
+                merged += 1;
+            }
+            plantConfig = Array.from(plantMap.values());
+            if (merged > 0) console.warn(`[配置] 已合并活动植物配置 (${merged} 种新增/补种)`);
         }
     } catch (e: any) {
         console.warn('[配置] 加载 Plant.json 失败:', e.message);
@@ -238,6 +310,55 @@ function loadConfigs(): void {
                 }
             }
             console.warn(`[配置] 已加载物品配置 (${itemInfoConfig!.length} 项)`);
+        }
+        // 活动植物的种子/果实官方 ItemInfo 可能还没下发，按增量表补一份，
+        // 避免背包里认得出作物却认不出物品。已有条目一律不覆盖。
+        if (eventPlants.length) {
+            let added = 0;
+            for (const entry of eventPlants) {
+                const seedId = Number(entry && entry.seed_id) || 0;
+                const plant = seedId > 0 ? seedToPlant.get(seedId) : undefined;
+                const fruitId = Number(plant && plant.fruit && plant.fruit.id) || Number(entry && entry.fruit_id) || 0;
+                const name = String(plant && plant.name || entry && entry.name || '');
+                const assetName = String(plant && plant.asset_name || entry && entry.asset_name || '');
+                if (!name) continue;
+                const base = {
+                    asset_name: assetName,
+                    icon_res: '',
+                    level: Number(entry && entry.level) || Number(plant && plant.land_level_need) || 1,
+                    rarity: Math.max(3, Number(entry && entry.rarity) || 0),
+                    rarity_color: (entry && entry.rarity_color) || 'EEC55A',
+                };
+                if (seedId > 0 && !itemInfoMap.has(seedId)) {
+                    const seedItem: any = {
+                        ...base,
+                        id: seedId,
+                        type: 5,
+                        name: `${name}种子`,
+                        interaction_type: 'plant',
+                        max_count: 9999,
+                        max_own: 9999,
+                        desc: `种植后，可以收获一定数量的${name}。`,
+                        effectDesc: name,
+                    };
+                    itemInfoMap.set(seedId, seedItem);
+                    seedItemMap.set(seedId, seedItem);
+                    added += 1;
+                }
+                if (fruitId > 0 && !itemInfoMap.has(fruitId)) {
+                    const fruitItem: any = {
+                        ...base,
+                        id: fruitId,
+                        type: 2,
+                        name,
+                        desc: `收获自${name}的果实。`,
+                        effectDesc: name,
+                    };
+                    itemInfoMap.set(fruitId, fruitItem);
+                    added += 1;
+                }
+            }
+            if (added > 0) console.warn(`[配置] 已补齐活动植物物品 (${added} 项)`);
         }
     } catch (e: any) {
         console.warn('[配置] 加载 ItemInfo.json 失败:', e.message);

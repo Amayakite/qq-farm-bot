@@ -250,6 +250,9 @@ watch(currentAccountId, () => {
         </template>
         <span class="pet-toolbar__label">守护记录</span>
       </NButton>
+      <RouterLink :to="{ name: 'game-mall', query: { tab: 'style', kind: 'pet' } }" class="inline-flex items-center gap-1 p-2 text-sm" aria-label="宠物商店">
+        <span class="i-carbon-shopping-cart" /><span class="pet-toolbar__label">宠物商店</span>
+      </RouterLink>
       <NButton
         circle quaternary size="small" title="刷新宠物信息" aria-label="刷新宠物信息" :loading="loading || statusLoading"
         :disabled="!currentAccountId || !isConnected || !tokenRef" @click="refreshPetInfo"

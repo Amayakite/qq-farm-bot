@@ -187,3 +187,12 @@ test('checkMysteryShopTick buys once and returns a merged push', async () => {
     assert.equal(second.bought, true);
     assert.equal(second.push, undefined);
 });
+
+test('商品白名单限制自动购买，保留到货通知', () => {
+    const cfg = automation({ mystery_shop_auto_buy: true, mystery_shop_arrival_notify: true, mystery_shop_reward_ids: ['12345'] });
+    const skipped = decideMysteryShopTick(shop(), cfg, {});
+    assert.equal(skipped.shouldBuy, false);
+    assert.equal(skipped.notifyArrival, true);
+    assert.equal(skipped.skipBuyReason, 'item_not_selected');
+    assert.equal(decideMysteryShopTick(shop(), { ...cfg, mystery_shop_reward_ids: ['20001'] }, {}).shouldBuy, true);
+});

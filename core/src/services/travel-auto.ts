@@ -2,7 +2,7 @@ import { travelUid } from './activity-center/travel-cards';
 const { TRAVEL_PASS } = require('./activity-gameplay-registry');
 
 /** 旅行、同游、奖励按账号分别授权。每轮串行，出发、看护调整和购买使用该账号最新状态。 */
-const TRAVEL_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+const TRAVEL_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const TRAVEL_WAKE_GRACE_MS = 5000;
 /** 首跑避开登录后 150s 的节令/密友首跑。 */
 const TRAVEL_INITIAL_DELAY_MS = 170_000;
@@ -255,17 +255,19 @@ async function runTravelAutomation(automation: any, deps: any): Promise<any> {
         if (!remaining.length) return;
         const lists = await readInvites();
         if (!lists || (lists.sentFailed ?? lists.degraded) || number(state.invites.inviteDeadline) <= number(getServerTimeSec())) return;
-        const uid = remaining.find(id => lists.sent?.some((row: any) =>
-            String(row.uid) === id && number(row.state) === 1 && !row.pending));
-        if (!uid) return;
-        // 网络中断也可能已经送达，不对同一好友重发。
-        memory.invited?.add(uid);
-        const sent = await run('邀请好友同游', 'send-invite', () => deps.sendTravelInvite(uid));
-        if (sent) {
-            summary.invited++;
-            tlog('已向选定好友发出同游邀请', 'success', { action: 'send-invite' });
+        for (const uid of remaining) {
+            if (deps.canInvite && !deps.canInvite(uid)) break;
+            if (number(state.invites.inviteDeadline) <= number(getServerTimeSec())) break;
+            if (!lists.sent?.some((row: any) => String(row.uid) === uid && number(row.state) === 1 && !row.pending)) continue;
+            // 即使没有收到回包也可能送达，本次行程不要重复邀请。
+            memory.invited?.add(uid);
+            const sent = await run('邀请好友同游', 'send-invite', () => deps.sendTravelInvite(uid));
+            if (sent) {
+                summary.invited++;
+                tlog('已向选定好友发出同游邀请', 'success', { action: 'send-invite' });
+            }
+            await pause(STEP_SPACER_MS);
         }
-        await pause(STEP_SPACER_MS);
     };
     await invite();
 
@@ -501,7 +503,10 @@ async function startTrip(automation: any, deps: any, initialState: any, ctx: any
         // 狗的数量不多；每成功收回一次就重置一轮重扫，最多 8 轮足够覆盖满编
         for (let round = 0; round < 8; round++) {
             let withdrew = false;
-            for (const row of rankTravelDogs(state?.dogs)) {
+            const preferred = String(automation.travel_auto_preferred_dog || '');
+            const dogs = rankTravelDogs(state?.dogs);
+            if (preferred) dogs.sort((a, b) => Number(String(b.id) === preferred) - Number(String(a.id) === preferred));
+            for (const row of dogs) {
                 if (!canTravelIgnoringGuard(row)) continue;
                 if (row.guarding !== true) return row;
                 if (!allowSwap || triedWithdraw.has(String(row.id))) continue;
@@ -669,6 +674,10 @@ async function runTravelTick(isReady: () => boolean): Promise<any> {
             activateCollection: (input: any) => collections.upgradeCollection(input),
             claimCollectionRewards: () => collections.claimCollectionRewards(),
             getTravelInvites: () => service.getTravelInvites(),
+            canInvite: (uid: string) => {
+                const current = getAutomation();
+                return isReady() && current.travel_auto_invite === true && allowedUids(current.travel_auto_invite_uids).includes(uid);
+            },
             sendTravelInvite: (uid: string) => service.sendTravelInvite(undefined, uid),
             claimTravelInitialItem: () => service.claimTravelInitialItem(),
             getTravelActivity: (includeLoadout: boolean) => service.getTravelAutomationState(includeLoadout),

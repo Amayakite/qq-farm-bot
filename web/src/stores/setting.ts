@@ -59,6 +59,11 @@ export interface AutomationConfig {
   ranch_friend_clean?: boolean
   ranch_friend_mosquito?: boolean
   ranch_task?: boolean
+  ranch_lab_paid?: boolean
+  ranch_lab_auto?: boolean
+  ranch_decor_place?: boolean
+  ranch_decor_gift?: boolean
+  ranch_market_discount_only?: boolean
   ranch_illustrated?: boolean
   ranch_share?: boolean
   ranch_daily_benefit?: boolean
@@ -86,6 +91,11 @@ export interface AutomationConfig {
   close_friend_auto_firework_reserve?: number
   close_friend_auto_claim_reward?: boolean
   friend_recall_auto_claim?: boolean
+  travel_auto_preferred_dog?: string
+  bag_smart?: boolean
+  plum_auto_plant?: boolean
+  rare_shop_reward_ids?: string[]
+  mystery_shop_reward_ids?: string[]
   plum_auto_claim_seed?: boolean
   plum_auto_brew_sell?: boolean
   travel_auto_enabled?: boolean
@@ -124,6 +134,13 @@ export interface AutomationConfig {
   fertilizer_gift?: boolean
   fertilizer_buy_organic?: boolean
   fertilizer_buy_normal?: boolean
+  rare_shop_auto_refresh?: boolean
+  rare_shop_allow_gold?: boolean
+  rare_shop_allow_diamond?: boolean
+  rare_shop_purchase_notify?: boolean
+  rare_shop_execute_time?: string
+  rare_shop_stagger_minutes?: number
+  rare_shop_only_missing_illustrated?: boolean
   mystery_shop_auto_buy?: boolean
   mystery_shop_allow_gold?: boolean
   mystery_shop_allow_coupon?: boolean
@@ -197,6 +214,7 @@ export type PushChannelChange = Pick<OfflineChannelConfig, 'channel' | 'enabled'
 export interface OfflineConfig {
   notificationTypes?: {
     offline: boolean
+    rareShopPurchase: boolean
     mysteryArrival: boolean
     mysteryPurchase: boolean
   }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { SettingsState } from '@/stores/setting'
+import { NSelect } from 'naive-ui/es/select'
 import { NCheckbox, NCheckboxGroup } from 'naive-ui/es/checkbox'
 import { computed, ref, watch } from 'vue'
 import api from '@/api'
@@ -46,6 +47,17 @@ const emit = defineEmits<{
   save: []
   reloadAnimals: []
 }>()
+
+const rareExecuteTimeOptions = computed(() => {
+  const options: Array<{ label: string, value: string }> = [
+    { label: '不限时段（轮询到就执行）', value: '' },
+  ]
+  for (let minutes = 0; minutes < 24 * 60; minutes += 30) {
+    const label = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+    options.push({ label, value: label })
+  }
+  return options
+})
 
 const settings = defineModel<AutomationSettingsFormModel>({ required: true })
 const friends = ref<Array<{ gid: string, name: string }>>([])
@@ -105,6 +117,10 @@ const ranchSwitches = [
   ['ranch_grass', '自动补充牧草'],
   ['ranch_grass_buy', '牧草不足时购买（金券）'],
   ['ranch_task', '自动领取任务奖励'],
+  ['ranch_lab_auto', '自动培育闪耀动物（消耗金券和松果）'],
+  ['ranch_lab_paid', '允许自动培育额外消耗点券'],
+  ['ranch_decor_place', '自动放置闪耀动物'],
+  ['ranch_decor_gift', '自动领取闪耀礼包'],
   ['ranch_illustrated', '自动领取图鉴奖励'],
   ['ranch_share', '每日分享礼包'],
   ['ranch_daily_benefit', '每日商城福利'],
@@ -251,6 +267,11 @@ const ranchStrategies = [
         </section>
 
         <section class="farm-card rounded-2xl p-4">
+          <h4 class="mb-3 text-base font-bold">背包种植</h4>
+          <BaseSwitch v-model="settings.automation.bag_smart" label="背包优先策略 · 自选种子后按经验效率排序" />
+        </section>
+
+        <section class="farm-card rounded-2xl p-4">
           <h4 class="mb-3 text-base font-bold">节令日历</h4>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <BaseSwitch v-model="settings.automation.solar_calendar_claim_events" label="领取节令奖励" />
@@ -262,6 +283,7 @@ const ranchStrategies = [
         <section class="farm-card rounded-2xl p-4">
           <h4 class="mb-3 text-base font-bold">琼酿换万金</h4>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <BaseSwitch v-model="settings.automation.plum_auto_plant" label="背包优先策略 · 活动期间自选种子后优先黑布林" />
             <BaseSwitch v-model="settings.automation.plum_auto_claim_seed" label="每日领取黑布林种子" />
             <BaseSwitch v-model="settings.automation.plum_auto_brew_sell" label="自动酿造并分享出售" />
           </div>
@@ -508,6 +530,55 @@ const ranchStrategies = [
         </section>
 
         <section class="farm-card rounded-2xl p-4">
+          <h4 class="mb-3 font-bold">稀有商店</h4>
+          <div class="automation-grid">
+            <div class="automation-setting-item">
+              <BaseSwitch v-model="settings.automation.rare_shop_auto_refresh" label="自动购买并尝试广告换架" />
+            </div>
+            <div class="automation-setting-item">
+              <BaseSwitch
+                v-model="settings.automation.rare_shop_purchase_notify"
+                label="购买提醒"
+                :disabled="!settings.automation.rare_shop_auto_refresh"
+              />
+            </div>
+          </div>
+
+          <div v-if="settings.automation.rare_shop_auto_refresh" class="mt-3 space-y-3">
+            <p class="text-xs opacity-75">每 30 分钟检查一次，按允许的货币购买可负担的剩余数量。换架成功后会继续购买。</p>
+            <NSelect v-model:value="settings.automation.rare_shop_reward_ids" multiple filterable tag :options="[]" placeholder="限购商品编号，输入后回车，留空不限" />
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <BaseSelect
+                v-model="settings.automation.rare_shop_execute_time"
+                label="执行时段"
+                :options="rareExecuteTimeOptions"
+              />
+              <BaseInput
+                v-model.number="settings.automation.rare_shop_stagger_minutes"
+                label="错峰（分钟）"
+                type="number"
+                min="0"
+                max="59"
+              />
+            </div>
+            <BaseSwitch
+              v-model="settings.automation.rare_shop_only_missing_illustrated"
+              label="仅购买图鉴未解锁的种子"
+            />
+            <div class="text-sm text-gray-800 font-medium dark:text-gray-200">
+              允许使用的货币
+            </div>
+            <div class="automation-grid">
+              <div class="automation-setting-item">
+                <BaseSwitch v-model="settings.automation.rare_shop_allow_gold" label="金币" />
+              </div>
+              <div class="automation-setting-item">
+                <BaseSwitch v-model="settings.automation.rare_shop_allow_diamond" label="钻石" />
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="farm-card rounded-2xl p-4">
           <div class="mb-4 flex items-start gap-3">
             <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-600 dark:bg-violet-900/25 dark:text-violet-400">
               <span class="i-carbon-store text-xl" />
@@ -540,6 +611,7 @@ const ranchStrategies = [
           </div>
 
           <div v-if="settings.automation.mystery_shop_auto_buy" class="mt-3 rounded-lg bg-gray-50 p-3 space-y-3 dark:bg-gray-800/60">
+            <NSelect v-model:value="settings.automation.mystery_shop_reward_ids" multiple filterable tag :options="[]" placeholder="限购商品编号，输入后回车，留空不限" />
             <div class="text-sm text-gray-800 font-medium dark:text-gray-200">
               允许使用的货币
             </div>

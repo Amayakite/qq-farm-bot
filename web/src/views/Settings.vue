@@ -129,6 +129,8 @@ const { editAccount, editRemark } = useAccountDialogs()
 const showDeleteConfirm = ref(false)
 const deleteLoading = ref(false)
 const accountToDelete = ref<any>(null)
+const deleteName = ref('')
+const deleteTarget = computed(() => String(accountToDelete.value?.name || accountToDelete.value?.id || ''))
 const showClearStoppedConfirm = ref(false)
 const clearStoppedLoading = ref(false)
 const toggling = ref(new Set<string>())
@@ -162,12 +164,13 @@ function openSettings(account: Account) {
 }
 
 async function handleDelete(account: any) {
+  deleteName.value = ''
   accountToDelete.value = account
   showDeleteConfirm.value = true
 }
 
 async function confirmDelete() {
-  if (accountToDelete.value) {
+  if (accountToDelete.value && !deleteLoading.value && deleteName.value === deleteTarget.value) {
     try {
       deleteLoading.value = true
       await accountStore.deleteAccount(accountToDelete.value.id)
@@ -1800,8 +1803,11 @@ onBeforeUnmount(() => {
             type="danger"
             @close="!deleteLoading && (showDeleteConfirm = false)"
             @cancel="!deleteLoading && (showDeleteConfirm = false)"
+            :confirm-disabled="deleteName !== deleteTarget"
             @confirm="confirmDelete"
-          />
+          >
+            <BaseInput v-model="deleteName" :label="'请输入 ' + deleteTarget + ' 确认删除'" autocomplete="off" />
+          </ConfirmModal>
 
           <ConfirmModal
             :show="showClearStoppedConfirm"
@@ -2334,6 +2340,9 @@ onBeforeUnmount(() => {
                   <div class="flex flex-wrap gap-2">
                     <div class="notification-type-option">
                       <BaseSwitch v-model="localOffline.notificationTypes.offline" label="账号下线" />
+                    </div>
+                    <div class="notification-type-option">
+                      <BaseSwitch v-model="localOffline.notificationTypes.rareShopPurchase" label="稀有商店购买" />
                     </div>
                     <div class="notification-type-option flex-wrap justify-between gap-x-3 gap-y-2" role="group" aria-labelledby="notification-merchant-label">
                       <span id="notification-merchant-label" class="notification-type-label">神秘商人</span>

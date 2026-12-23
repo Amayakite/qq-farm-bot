@@ -405,6 +405,16 @@ useIntervalFn(updateCountdowns, 1000)
             <strong class="ov-tile__value">{{ formatAssetAmount(diamondBalance) }}</strong>
           </div>
         </div>
+        <details v-if="status?.balanceChanges?.length" class="mt-3 text-sm">
+          <summary class="cursor-pointer py-2">本次托管 · 余额变动</summary>
+          <p class="mb-2 text-xs opacity-70">最近 20 次余额变化，同一次同步内的收支合并显示。</p>
+          <div v-for="(row, index) in status.balanceChanges" :key="index" class="flex items-center justify-between gap-2 py-1 tabular-nums">
+            <time>{{ new Date(row.time).toLocaleTimeString() }}</time>
+            <span>{{ row.currency }}</span>
+            <strong :class="row.delta > 0 ? 'text-emerald-600' : 'text-orange-600'">{{ row.delta > 0 ? '+' : '' }}{{ formatPlainNumber(row.delta) }}</strong>
+            <span>余 {{ formatPlainNumber(row.balance) }}</span>
+          </div>
+        </details>
       </section>
 
       <!-- 库存：化肥容器与收藏点 -->

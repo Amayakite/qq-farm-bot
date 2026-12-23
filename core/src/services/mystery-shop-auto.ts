@@ -37,7 +37,7 @@ interface MysteryShopDecision {
     visitKey?: string;
     notifyArrival: boolean;
     shouldBuy: boolean;
-    skipBuyReason?: 'auto_buy_off' | 'currency_not_allowed' | 'balance_unknown' | 'insufficient';
+    skipBuyReason?: 'item_not_selected' | 'auto_buy_off' | 'currency_not_allowed' | 'balance_unknown' | 'insufficient';
 }
 
 interface MysteryShopPushFlags {
@@ -59,7 +59,8 @@ function isMysteryShopWatchEnabled(automation: any = {}): boolean {
 }
 
 function mysteryShopConfigChanged(prevAuto: any = {}, nextAuto: any = {}): boolean {
-    return MYSTERY_SHOP_AUTOMATION_KEYS.some(key => !!prevAuto[key] !== !!nextAuto[key]);
+    return JSON.stringify(prevAuto.mystery_shop_reward_ids || []) !== JSON.stringify(nextAuto.mystery_shop_reward_ids || [])
+        || MYSTERY_SHOP_AUTOMATION_KEYS.some(key => !!prevAuto[key] !== !!nextAuto[key]);
 }
 
 function isCurrencyAllowed(currencyId: number, automation: any = {}): boolean {
@@ -94,6 +95,9 @@ function decideMysteryShopTick(shop: any, automation: any = {}, state: MysterySh
 
     if (automation.mystery_shop_auto_buy !== true) {
         return { visitKey, notifyArrival, shouldBuy: false, skipBuyReason: 'auto_buy_off' };
+    }
+    if (automation.mystery_shop_reward_ids?.length && !automation.mystery_shop_reward_ids.includes(String(npc.reward.id))) {
+        return { visitKey, notifyArrival, shouldBuy: false, skipBuyReason: 'item_not_selected' };
     }
     if (!isCurrencyAllowed(npc.price?.id, automation)) {
         return { visitKey, notifyArrival, shouldBuy: false, skipBuyReason: 'currency_not_allowed' };
@@ -132,7 +136,7 @@ function remainingLabel(expireTime: number): string {
     return `${hours}小时${minutes}分`;
 }
 
-function buildMysteryShopPush(shop: any, flags: MysteryShopPushFlags): { title: string; content: string } | null {
+function buildMysteryShopPush(shop: any, flags: MysteryShopPushFlags, reason = ''): { title: string; content: string } | null {
     if (!flags.arrival && !flags.purchase) return null;
     const npc = shop?.npc;
     const item = `${npc?.reward?.name || '神秘商品'} x${Number(npc?.reward?.count) || 0}`;
@@ -154,12 +158,13 @@ function buildMysteryShopPush(shop: any, flags: MysteryShopPushFlags): { title: 
     }
     return {
         title: '神秘商人到货',
-        content: `${item}\n价格 ${price}${remainLine}`,
+        content: `${item}\n价格 ${price}${remainLine}${reason === 'insufficient' ? '\n余额不足，未自动购买' : ''}`,
     };
 }
 
 function skipBuyLog(decision: MysteryShopDecision, shop: any): string {
     const currencyName = shop?.npc?.price?.name || '该货币';
+    if (decision.skipBuyReason === 'item_not_selected') return '商品不在购买清单中';
     if (decision.skipBuyReason === 'currency_not_allowed') {
         return `神秘商人自动购买已跳过：未允许使用${currencyName}`;
     }
@@ -186,7 +191,7 @@ async function checkMysteryShopTick(options: {
 
     const commerce = require('./commerce');
     const getShop = options.getShop || commerce.getMysteryShop;
-    const buy = options.buy || ((npcId: number) => commerce.purchaseMysteryOffer(npcId));
+    const buy = options.buy || ((npcId: number) => commerce.purchaseMysteryOffer(npcId, shop.npc));
 
     let shop: any;
     try {
@@ -240,10 +245,10 @@ async function checkMysteryShopTick(options: {
         return { bought };
     }
     commitMysteryShopNotify(state, String(decision.visitKey), flags);
-    const push = buildMysteryShopPush(shop, flags)!;
+    const push = buildMysteryShopPush(shop, flags, decision.skipBuyReason)!;
     const notifications: PushNotification[] = [{ type: flags.purchase ? 'mysteryPurchase' : 'mysteryArrival', ...push }];
     if (flags.purchase && flags.arrival) {
-        notifications.push({ type: 'mysteryArrival', ...buildMysteryShopPush(shop, { arrival: true, purchase: false })! });
+        notifications.push({ type: 'mysteryArrival', ...buildMysteryShopPush(shop, { arrival: true, purchase: false }, decision.skipBuyReason)! });
     }
     return { bought, push, notifications };
 }

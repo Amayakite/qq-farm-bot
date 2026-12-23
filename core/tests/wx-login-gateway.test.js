@@ -64,6 +64,11 @@ test('应用宝固定 PONG 可出码，并发请求使用各自的连接、GUID 
     a.emit('pong', a.payload);
     assert.equal((await first).qr.toString(), aGuid);
     assert.deepEqual(states, [bGuid, aGuid]);
+    assert.equal(a.terminations, 0);
+    assert.equal(b.terminations, 0);
+    service.destroy((await first).session);
+    assert.equal(b.terminations, 0);
+    service.destroy((await second).session);
     assert.equal(a.terminations, 1);
     assert.equal(b.terminations, 1);
 });

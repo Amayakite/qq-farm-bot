@@ -26,6 +26,7 @@ const stages = [
 <template>
   <section class="resource-group">
     <h4>仓鼠集市</h4>
+    <BaseSwitch v-model="settings.ranch_market_discount_only" label="松果兑换化肥时只买折扣商品" />
     <BaseSwitch v-model="settings.ranch_market_all" label="每轮兑换全部商品" />
     <template v-if="settings.ranch_market_all">
       <p>只使用下方有每日额度的货币。额度为 0 时不花该货币。每轮每种商品单独计数。</p>

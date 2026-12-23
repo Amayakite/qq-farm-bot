@@ -16,6 +16,7 @@ export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_market_organic_poop: true,
     ranch_market_organic_pinecone: true,
     // 全商品模式独立授权，未分配预算的货币不能用于该模式。
+    ranch_market_discount_only: false,
     ranch_market_all: false,
     ranch_market_per_item: 1,
     ranch_market_poop_daily: 0,
@@ -54,6 +55,10 @@ export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_illustrated: true,
     ranch_share: true,
     ranch_daily_benefit: true,
+    ranch_lab_paid: false,
+    ranch_lab_auto: false,
+    ranch_decor_place: false,
+    ranch_decor_gift: false,
     ranch_check_minutes: 5,
     ranch_strategy: 'level' as 'level' | 'preferred' | 'bag_priority',
     ranch_bag_fallback: 'level' as 'level' | 'preferred',

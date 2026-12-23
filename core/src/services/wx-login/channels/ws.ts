@@ -11,7 +11,7 @@ export class GuidRegistrationError extends ChannelExchangeError {
     }
 }
 
-export function wsPing(url: string, payload: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+export function wsPing(url: string, payload: string, timeoutMs: number, signal?: AbortSignal, hold = false): Promise<(() => void) | undefined> {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) throw new GuidRegistrationError('cancelled');
         if (new URL(url).protocol !== 'wss:') throw new Error('Insecure registration endpoint');
@@ -19,20 +19,31 @@ export function wsPing(url: string, payload: string, timeoutMs: number, signal?:
         const socket = new WebSocket(url, { maxPayload: 64 * 1024, perMessageDeflate: false });
         // A single deadline covers both the TLS upgrade and the control frame.
         const timer = setTimeout(() => finish('timeout'), timeoutMs);
-        const abort = () => finish('cancelled');
+        let released = false;
+        let expiry: ReturnType<typeof setTimeout>;
+        const release = () => {
+            if (released) return;
+            released = true;
+            clearTimeout(expiry);
+            signal?.removeEventListener('abort', abort);
+            socket.terminate();
+        };
+        const abort = () => settled ? release() : finish('cancelled');
         let settled = false;
         function finish(reason?: GuidRegistrationError['reason']) {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            signal?.removeEventListener('abort', abort);
-            socket.terminate();
-            if (reason) reject(new GuidRegistrationError(reason));
-            else resolve();
+            if (reason || !hold) release();
+            if (reason) return reject(new GuidRegistrationError(reason));
+            if (!hold) return resolve(undefined);
+            expiry = setTimeout(release, 180_000);
+            expiry.unref();
+            resolve(release);
         }
         signal?.addEventListener('abort', abort, { once: true });
         socket.on('error', () => finish('connection'));
-        socket.once('close', () => finish('closed'));
+        socket.once('close', () => settled ? release() : finish('closed'));
         socket.once('open', () => {
             if (settled) return;
             socket.once('pong', data => {

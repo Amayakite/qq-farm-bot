@@ -724,17 +724,15 @@ function createTravelService(deps: any) {
         const needTrip = !statusOnly && section !== 'memory';
         const strict = section === 'automation';
         const needMemory = section === 'all' || section === 'memory';
-        const [data, bagItems, dogInfo] = await Promise.all([
-            readInfo(),
-            statusOnly ? Promise.resolve([]) : readBagItems(strict),
-            needTrip ? readDogInfo(strict) : Promise.resolve(null),
-        ]);
-        // 邀请列表优先，自动任务只取必要信息。记忆分区按小批次读取，避免卡册挤占登录和田间巡查。
+        // 同一个会话内串行读取，给心跳和前台写操作留出调度机会。
+        const data = await readInfo();
+        const bagItems = statusOnly ? [] : await readBagItems(strict);
+        const dogInfo = needTrip ? await readDogInfo(strict) : null;
         const invites = needTrip && !strict ? await readInvites() : { sent: [], received: [], degraded: false };
-        const [cardQuota, diaries] = needMemory ? await Promise.all([readCardQuota(), readDiaries()]) : [null, []];
-        const [book, travelMap] = needMemory ? await Promise.all([
-            cards.readBook().catch(cards.emptyBook), getTravelMap(),
-        ]) : [cards.emptyBook(), { ok: false, cities: [] }];
+        const cardQuota = needMemory ? await readCardQuota() : null;
+        const diaries = needMemory ? await readDiaries() : [];
+        const book = needMemory ? await cards.readBook().catch(cards.emptyBook) : cards.emptyBook();
+        const travelMap = needMemory ? await getTravelMap() : { ok: false, cities: [] };
         const inbox = needMemory ? await cards.methods.getTravelCardInbox().catch(() => null) : [];
         const owned = ownedCardIds(bagItems);
         for (const [id, count] of book.counts) {
@@ -1077,10 +1075,8 @@ function createTravelService(deps: any) {
                 uid: encodeUidVarint(target),
             });
             const status = num(reply?.status);
-            // status=1 是唯一抓包确认的成功样本（{1:1, 2:30, 3:uuid}）。
-            // status=3/4 的语义没有实证，按 PlaceItem 的教训不能凭单一字段判死：
-            // 回读邀请列表，用「待响应标记 pending」或「已同行 state=6」核实邀请是否实际已建立。
-            if (status !== 1) {
+            // 部分版本首字段是行程序号，以邀请码或列表回读确认。
+            if (!String(reply?.invite_code || '').trim()) {
                 const row = await findSentInvite(target);
                 if (row && row.pending) {
                     return {

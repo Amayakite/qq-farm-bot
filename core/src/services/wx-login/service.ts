@@ -60,6 +60,7 @@ const LOGIN_BUFFER_ACCESS_KEY = 'wgrdg373hy26ww2';
 export type ScanStatus = 'waiting' | 'scanned' | 'authorized' | 'cancelled' | 'expired';
 
 export interface WxLoginSession {
+    releaseGuid?: () => void;
     cookies: Map<string, string>;
     uuid: string;
     oauthCode?: string;
@@ -257,14 +258,19 @@ export class WxLoginService {
         if (!isChannelAvailable(channelId)) throw new Error('微信扫码渠道不可用');
         const channel = getChannel(channelId);
         const spec = await channel.buildOAuth(signal);
-        signal?.throwIfAborted();
-        const page = await request(spec.url, cookies, {}, undefined, signal);
-        if (page.status < 200 || page.status >= 300) throw new Error(`Unable to create WeChat QR session (HTTP ${page.status})`);
-        const uuid = /\/connect\/qrcode\/([^"'<>?#/\s]+)/.exec(page.body.toString('utf8'))?.[1];
-        if (!uuid) throw new Error('Unable to parse the WeChat QR session');
-        const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies, {}, undefined, signal);
-        if (qr.status < 200 || qr.status >= 300) throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
-        return { session: { cookies, uuid, channel: channel.id, state: spec.state, jar: new CookieJar() }, qr: qr.body };
+        try {
+            signal?.throwIfAborted();
+            const page = await request(spec.url, cookies, {}, undefined, signal);
+            if (page.status < 200 || page.status >= 300) throw new Error(`Unable to create WeChat QR session (HTTP ${page.status})`);
+            const uuid = /\/connect\/qrcode\/([^"'<>?#/\s]+)/.exec(page.body.toString('utf8'))?.[1];
+            if (!uuid) throw new Error('Unable to parse the WeChat QR session');
+            const qr = await request(`${QR_IMAGE_BASE}${encodeURIComponent(uuid)}`, cookies, {}, undefined, signal);
+            if (qr.status < 200 || qr.status >= 300) throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
+            return { session: { cookies, uuid, releaseGuid: spec.release, channel: channel.id, state: spec.state, jar: new CookieJar() }, qr: qr.body };
+        } catch (error) {
+            spec.release?.();
+            throw error;
+        }
     }
 
     async poll(session: WxLoginSession, signal?: AbortSignal): Promise<ScanStatus> {
@@ -290,7 +296,8 @@ export class WxLoginService {
         if (!session.oauthCode) throw new Error('Waiting for scan authorization');
         if (session.channel) {
             if (!session.state || !session.jar) throw new Error('微信授权会话无效，请重新扫码');
-            const credential = await getChannel(session.channel).exchange(session.oauthCode, { jar: session.jar, state: session.state });
+            const credential = await getChannel(session.channel).exchange(session.oauthCode, { jar: session.jar, state: session.state })
+                .finally(() => session.releaseGuid?.());
             if (credential.provider !== session.channel || credential.hostAppId !== getChannel(session.channel).hostAppId)
                 throw new ChannelExchangeError(session.channel, 'login_buffer', 'unexpected host app id');
             session.openid = credential.openid;
@@ -328,6 +335,8 @@ export class WxLoginService {
         } catch {
             // The Go implementation treats profile lookup as best effort.
         }
+        session.releaseGuid?.();
+        session.releaseGuid = undefined;
         session.cookies.clear();
         session.openid = openid;
         session.nickname = userInfoNickname || nickname;
@@ -403,6 +412,8 @@ export class WxLoginService {
     }
 
     destroy(session: WxLoginSession): void {
+        session.releaseGuid?.();
+        session.releaseGuid = undefined;
         session.cookies.clear();
         session.jar?.clear();
         session.state = undefined;

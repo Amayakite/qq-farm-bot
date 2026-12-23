@@ -45,6 +45,7 @@ export interface RefreshContext extends ExchangeContext {
 }
 
 export interface OAuthSpec {
+    release?: () => void;
     url: string;
     state: string;
 }

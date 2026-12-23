@@ -317,6 +317,18 @@ async function plantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<number,
 
     // 背包已有种子按优先级选取，种植资格由服务端校验。
     const skippedSeeds: any[] = [];
+    const order = new Set<number>(explicitPrioritySeedIds);
+    const auto = getAutomation() || {};
+    if (auto.plum_auto_plant === true) {
+        const { plumBrew } = require('../activity-center/seasonal');
+        const now = getServerTimeSec();
+        if (now >= plumBrew.beginTime && now < plumBrew.endTime) order.add(plumBrew.seed);
+    }
+    if (auto.bag_smart === true) {
+        for (const row of getPlantRankings('exp')) {
+            if (row.seedId > 0 && (!row.level || row.level <= stateLevel)) order.add(Number(row.seedId));
+        }
+    }
     const usableSeeds = sortBagSeedsForPlanting(
         normalizedSeeds.filter((seed: any) => {
             if (seed.count <= 0) {
@@ -329,7 +341,7 @@ async function plantFromBagSeeds(landsToPlant: any[], landTypeById?: Map<number,
             }
             return true;
         }),
-        priorityList,
+        [...order],
     );
 
     if (skippedSeeds.length > 0) {

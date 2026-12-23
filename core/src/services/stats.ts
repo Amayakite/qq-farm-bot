@@ -169,6 +169,10 @@ function initStats(gold: number, exp: number, coupon: number = 0): void {
     const g: number = Number.isFinite(Number(gold)) ? Number(gold) : 0;
     const e: number = Number.isFinite(Number(exp)) ? Number(exp) : 0;
     const c: number = Number.isFinite(Number(coupon)) ? Number(coupon) : 0;
+    balances.clear();
+    changes.length = 0;
+    observeBalance('金币', gold);
+    observeBalance('点券', coupon);
     lastState.gold = g;
     lastState.exp = e;
     lastState.coupon = c;
@@ -231,7 +235,24 @@ function setInitialValues(gold: number, exp: number, coupon: number = 0): void {
     initStats(gold, exp, coupon);
 }
 
+// Per-worker balance snapshots. Missing fields are not zero balances.
+const balances = new Map<string, number>();
+const changes: Array<{ time: number; currency: string; delta: number; balance: number }> = [];
+
+function observeBalance(currency: string, raw: unknown): void {
+    if (raw == null || raw === '') return;
+    const balance = Number(raw);
+    if (!Number.isSafeInteger(balance) || balance < 0) return;
+    const previous = balances.get(currency);
+    balances.set(currency, balance);
+    if (previous === undefined || previous === balance) return;
+    changes.unshift({ time: Date.now(), currency, delta: balance - previous, balance });
+    if (changes.length > 20) changes.pop();
+}
+
 function resetSessionGains(): void {
+    balances.clear();
+    changes.length = 0;
     session.goldGained = 0;
     session.expGained = 0;
     session.couponGained = 0;
@@ -266,6 +287,9 @@ function getStats(statusData: any, userState: any, connected: boolean, limits: a
     const currentGoldBean: number = Number.isFinite(Number(rawGoldBean)) ? Number(rawGoldBean) : 0;
 
     if (connected) {
+        observeBalance('金币', rawGold);
+        observeBalance('点券', rawCoupon);
+        observeBalance('金豆豆', rawGoldBean);
         updateStats(currentGold, currentExp);
         recomputeSessionTotals(currentGold, currentExp, currentCoupon);
     }
@@ -288,6 +312,7 @@ function getStats(statusData: any, userState: any, connected: boolean, limits: a
         operations: operationsSnapshot,
         ranchOperations: { ...ranchOperations },
         sessionExpGained: session.expGained,
+        balanceChanges: changes.slice(),
         sessionGoldGained: session.goldGained,
         sessionCouponGained: session.couponGained,
         lastExpGain: session.lastExpGain,

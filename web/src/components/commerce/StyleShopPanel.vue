@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ShopKind, StyleItem } from '@/composables/useStyleShop'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useStyleShop } from '@/composables/useStyleShop'
 import { useAccountStore } from '@/stores/account'
@@ -18,6 +19,9 @@ const {
   kind, loading, busy, selected, pending, notice, error, catalog, refresh, purchase, equip,
 } = useStyleShop(() => account.value, () => user.token || '')
 
+if (useRoute().query.kind === 'pet') kind.value = 'pet'
+const petsOnly = ref(false)
+const priceId = ref(0)
 const categories: { key: ShopKind, label: string }[] = [{ key: 'scene', label: '场景装扮' }, { key: 'pet', label: '宠物商店' }]
 const modes = [
   { key: 'sale', label: '在售' },
@@ -28,7 +32,9 @@ const mode = ref<typeof modes[number]['key']>('sale')
 const search = ref('')
 const currencies = computed(() => (catalog.value?.currencies || []).map(c => ({ ...c, amount: c.balanceKnown ? c.count : null })))
 const matches = (item: StyleItem) => [item.name, item.source, item.acquire, item.desc].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())
-const sale = computed(() => (catalog.value?.goods ?? []).filter(matches).map(goods => ({ goods, action: getMallPurchaseAction(goods) })))
+const sale = computed(() => (catalog.value?.goods ?? []).filter(matches)
+  .filter(goods => (!petsOnly.value || goods.itemType === 8) && (!priceId.value || goods.price.id === priceId.value))
+  .map(goods => ({ goods, action: getMallPurchaseAction(goods) })))
 const inventory = computed(() => (mode.value === 'owned' ? catalog.value?.owned : catalog.value?.activity)?.filter(matches) ?? [])
 const empty = computed(() => mode.value === 'sale' ? !sale.value.length : !inventory.value.length)
 const emptyTitle = computed(() => search.value.trim() ? '没有匹配的物品' : mode.value === 'sale' ? '暂无在售商品' : mode.value === 'owned' ? '还没有这类物品' : '暂无活动限定物品')
@@ -40,6 +46,8 @@ function subtitle(item: StyleItem) {
 
 watch([account, kind, () => user.token], () => {
   mode.value = 'sale'
+  petsOnly.value = false
+  priceId.value = 0
   search.value = ''
 })
 watch(pending, value => emit('busy', !!value), { flush: 'sync' })
@@ -65,11 +73,21 @@ onBeforeUnmount(() => emit('busy', false))
         {{ m.label }}
       </button>
     </nav>
+    <div v-if="mode === 'sale' && kind === 'pet'" class="flex flex-wrap items-center gap-4 text-sm">
+      <label class="flex items-center gap-2"><input v-model="petsOnly" type="checkbox">只看宠物</label>
+      <select v-model="priceId" class="rounded-lg bg-transparent px-2 py-1" aria-label="购买货币">
+        <option :value="0">全部货币</option>
+        <option v-for="c in currencies" :key="c.id" :value="c.id">{{ c.name }}</option>
+      </select>
+    </div>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="error" role="alert">{{ error }} <BaseButton variant="text" :disabled="busy" @click="refresh">刷新</BaseButton></p>
     <p v-else-if="catalog?.warning" role="status">{{ catalog.warning }}</p>
     <p v-if="!account" class="empty">请先选择游戏账号</p>
-    <p v-else-if="loading && !catalog" class="empty" role="status">正在读取商店…</p>
+    <div v-else-if="loading && !catalog" class="grid gap-3 sm:grid-cols-2" role="status">
+      <span class="sr-only">正在读取商店…</span>
+      <div v-for="n in 4" :key="n" class="h-24 rounded-xl bg-gray-400/10 motion-safe:animate-pulse" />
+    </div>
     <template v-else-if="catalog">
       <p v-if="mode === 'activity'" class="hint">这里列出曾经的获得方式，开放时间以游戏内为准。</p>
       <p v-if="empty" class="empty">{{ emptyTitle }}</p>

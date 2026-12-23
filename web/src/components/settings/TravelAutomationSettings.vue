@@ -6,11 +6,17 @@ import { computed, ref, watch } from 'vue'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
+import { useTravelStore } from '@/stores/travel'
 import { useUserStore } from '@/stores/user'
 
 const props = defineProps<{ accountId: string, connected: boolean }>()
 const settings = defineModel<AutomationConfig>({ required: true })
 const user = useUserStore()
+const travel = useTravelStore()
+const dogOptions = computed(() => [
+  { label: '自动选择', value: '' },
+  ...(travel.loadedAccountId === props.accountId ? travel.activity?.dogs || [] : []).map(dog => ({ label: dog.name, value: String(dog.id) })),
+])
 const rewards = [
   ['travel_auto_claim_initial', '领取初始行囊'],
   ['travel_auto_claim_letter', '领取宠物来信'],
@@ -107,6 +113,7 @@ async function readFriends() {
       <h5>出游与行囊</h5>
       <BaseSwitch v-model="settings.travel_auto_start_trip" label="自动出游" />
       <template v-if="settings.travel_auto_start_trip">
+        <NSelect v-model:value="settings.travel_auto_preferred_dog" :options="dogOptions" placeholder="优先出游宠物" @focus="connected && travel.load(accountId)" />
         <p class="travel-help">每次使用一份食物。有库存时会携带玩具。</p>
         <BaseSwitch v-model="settings.travel_auto_guard_swap" label="允许调整看护宠物" />
         <BaseSwitch v-model="settings.travel_auto_buy_food" label="允许购买出游食物" />

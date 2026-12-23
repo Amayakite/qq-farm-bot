@@ -66,6 +66,7 @@ export const useFarmStore = defineStore('farm', () => {
   const interactionUsedLandIds = ref<Record<string, string[]>>({})
   const fertilizePending = ref(false)
   const fertilizeError = ref('')
+  let seedRequestSequence = 0
   let landRequestSequence = 0
   let landScope = 0
   let fertilizeRequestSequence = 0
@@ -188,6 +189,8 @@ export const useFarmStore = defineStore('farm', () => {
   }
 
   function resetLandState() {
+    seedRequestSequence++
+    seeds.value = []
     landRequestSequence++
     landScope++
     fertilizeRequestSequence++
@@ -313,11 +316,19 @@ export const useFarmStore = defineStore('farm', () => {
   async function fetchSeeds(accountId: string) {
     if (!accountId)
       return
-    const { data } = await api.get('/api/seeds', {
-      headers: { 'x-account-id': accountId },
-    })
-    if (data && data.ok)
-      seeds.value = Array.isArray(data.data) ? data.data.filter(Boolean) : []
+    const sequence = ++seedRequestSequence
+    try {
+      const { data } = await api.get('/api/seeds', {
+        headers: { 'x-account-id': accountId },
+        skipErrorToast: true,
+      } as any)
+      if (sequence === seedRequestSequence && data?.ok)
+        seeds.value = Array.isArray(data.data) ? data.data.filter(Boolean) : []
+      return !!data?.ok
+    }
+    catch {
+      return false
+    }
   }
 
   async function fertilizeLand(accountId: string, landId: number, fertilizerType: FertilizerType) {
