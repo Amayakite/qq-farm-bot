@@ -63,6 +63,7 @@ export interface AutomationConfig {
   ranch_lab_auto?: boolean
   ranch_decor_place?: boolean
   ranch_decor_gift?: boolean
+  ranch_open_shiny_gift?: boolean
   ranch_market_discount_only?: boolean
   ranch_illustrated?: boolean
   ranch_share?: boolean
@@ -131,7 +132,10 @@ export interface AutomationConfig {
   friend_bad?: boolean
   friend_help_exp_limit?: boolean
   friend_help_protect_dog_ignore_exp_limit?: boolean
+  friend_close_help_harvest?: boolean
+  friend_close_help_plant?: boolean
   fertilizer_gift?: boolean
+  open_companion_gift?: boolean
   fertilizer_buy_organic?: boolean
   fertilizer_buy_normal?: boolean
   rare_shop_auto_refresh?: boolean

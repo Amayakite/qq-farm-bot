@@ -59,3 +59,22 @@ message ClaimCloseFriendRewardRequest {
 message ClaimCloseFriendRewardReply {
     repeated corepb.Item rewards = 1;
 }
+
+message CloseFriendPrivilegeSetting {
+    bool disable_help_plant = 1;
+    bool disable_help_harvest = 2;
+}
+message CloseFriend {
+    int64 gid = 1;
+    int64 relation_type = 2;
+    string name = 3;
+    string remark = 5;
+    int64 relation_level = 6;
+    CloseFriendPrivilegeSetting privilege_setting = 15;
+}
+message GetCloseFriendsRequest { int64 page = 1; }
+message GetCloseFriendsReply {
+    repeated CloseFriend friends = 1;
+    int64 page = 2;
+    int64 total = 3;
+}

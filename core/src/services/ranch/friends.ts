@@ -8,7 +8,13 @@ const { animalDto, ranchCareer } = require('./state');
 const reservations = require('./operation-state');
 const { recordOperation } = require('../stats');
 const { getAmbientSendContext, runWithSendContext } = require('./context');
-const { getServerTimeSec, logWarn } = require('../../utils/utils');
+const { getServerTimeSec, logWarn, randomDelay } = require('../../utils/utils');
+
+const RANCH_MOSQUITO_DELAY_MIN_MS = 350;
+const RANCH_MOSQUITO_DELAY_MAX_MS = 650;
+const RANCH_STROKE_DELAY_MIN_MS = 150;
+const RANCH_STROKE_DELAY_MAX_MS = 300;
+const RANCH_MOSQUITO_MAX_PER_SLICE = 4;
 
 // 每个账号 Worker 仅记住服务端确认已经用完的次数，按游戏日（北京时间）失效。
 const exhaustedUntil = new Map<string, number>();
@@ -321,6 +327,7 @@ async function automateFriend(
     shouldYield: (acted: boolean) => boolean = () => false,
     onOutcome?: (outcome: any, nickname: string) => void,
     progress: FriendPatrolProgress = {},
+    slice = { mosquitoPlaced: 0 },
 ): Promise<any> {
     return visit(hostGid, async (entry, ranches, host) => {
         const results: any[] = [];
@@ -400,6 +407,9 @@ async function automateFriend(
         }
         while (pending.length) {
             const step = pending[0];
+            if (step.action === 'putMosquito' && slice.mosquitoPlaced >= RANCH_MOSQUITO_MAX_PER_SLICE) {
+                return { results, times, yielded: true };
+            }
             const ranch = ranches.find(row => quantity(row.ranch_inst_id) === step.ranchId);
             const eligible = ranch && (step.action === 'stroke'
                 ? ranch.animals.some((animal: any) => animal.animal_inst_id === step.animalId && canStroke(animal))
@@ -409,7 +419,15 @@ async function automateFriend(
                 const plan = interactionPlan(step.action, step, ranches, host, times);
                 const outcome = await act(plan, () => commitInteraction(plan, ranch));
                 if (outcome) times[step.action] = outcome.remainingTimes;
-                if (outcome && step.action === 'putMosquito' && --step.remaining > 0 && times.putMosquito > 0) {
+                if (outcome?.status === 'confirmed') {
+                    if (step.action === 'putMosquito') {
+                        slice.mosquitoPlaced++;
+                        await randomDelay(RANCH_MOSQUITO_DELAY_MIN_MS, RANCH_MOSQUITO_DELAY_MAX_MS);
+                    } else {
+                        await randomDelay(RANCH_STROKE_DELAY_MIN_MS, RANCH_STROKE_DELAY_MAX_MS);
+                    }
+                }
+                if (outcome?.status === 'confirmed' && step.action === 'putMosquito' && --step.remaining > 0 && times.putMosquito > 0) {
                     continue;
                 }
             }
@@ -419,4 +437,7 @@ async function automateFriend(
     });
 }
 
-module.exports = { getFriend, withFriendVisit, prepareSteal, steal, getInteractionTimes, getInteractionQuotaResetAt, prepareInteraction, interact, automateFriend };
+module.exports = {
+    RANCH_MOSQUITO_DELAY_MIN_MS, RANCH_MOSQUITO_DELAY_MAX_MS,
+    RANCH_STROKE_DELAY_MIN_MS, RANCH_STROKE_DELAY_MAX_MS, RANCH_MOSQUITO_MAX_PER_SLICE,
+    getFriend, withFriendVisit, prepareSteal, steal, getInteractionTimes, getInteractionQuotaResetAt, prepareInteraction, interact, automateFriend };

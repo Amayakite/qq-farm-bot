@@ -24,6 +24,8 @@ let nextCheckAt = 0;
 let lastCycleEndAt = 0;
 let retryAt = 0;
 let nextFriendIndex = 0;
+let friendOrderDay = -1;
+let shinyGiftCheckAt = 0;
 let friendVisits = 0;
 let pendingFriend: { gid: string; progress: FriendPatrolProgress } | null = null;
 let patrolFriends: RanchFriend[] | null = null;
@@ -256,7 +258,8 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 try {
                     const quote = await prepareAction(action, input, feedStage, auto);
                     label = quote.label;
-                    if (quote.skipped || (action === 'research' && !enabled('ranch_lab_paid') && quote.costItems.some((cost: any) => Number(cost.id) === 1002))
+                    if (quote.skipped || (key === 'ranch_open_shiny_gift' && (quote.costItems.length !== 1 || Number(quote.costItems[0].id) !== 300001))
+                        || (action === 'research' && !enabled('ranch_lab_paid') && quote.costItems.some((cost: any) => Number(cost.id) === 1002))
                         || currency && quote.costItems.some((cost: any) => cost.id !== currency)
                         || action === 'exchange' && (quote.costItems.length !== 1 || quote.costItems[0].count !== input.totalPrice
                             || quote.rewards[0]?.count !== input.totalReward)
@@ -293,7 +296,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                     // 状态或余额变化交给下一次巡查重新报价；已发出但结果未知的写入由持久账本保护。
                     const canBucketFull = action === 'useCan' && error.code === 1003002
                         && /罐头容器已(?:达到上限|满)/.test(error.errorMessage ?? error.message);
-                    if (canBucketFull || ['AUTOMATION_BUDGET', 'RANCH_CAN_UNAVAILABLE', 'RANCH_BUCKET_EMPTY', 'INSUFFICIENT_BALANCE', 'RESERVE_PROTECTED', 'PENDING_CONFIRMATION', 'RANCH_OFFER_CHANGED', 'RANCH_EXCHANGE_UNAVAILABLE', 'GOODS_UNAVAILABLE', 'RANCH_STATE_CHANGED'].includes(error.code)) {
+                    if (canBucketFull || ['AUTOMATION_BUDGET', 'RANCH_CAN_UNAVAILABLE', 'RANCH_BUCKET_EMPTY', 'INSUFFICIENT_BALANCE', 'RESERVE_PROTECTED', 'PENDING_CONFIRMATION', 'RANCH_OFFER_CHANGED', 'RANCH_EXCHANGE_UNAVAILABLE', 'GOODS_UNAVAILABLE', 'RANCH_STATE_CHANGED', 'RANCH_ITEM_UNAVAILABLE'].includes(error.code)) {
                         if (action === 'claimIllustrated' && error.code === 'RANCH_OFFER_CHANGED') pendingBookKinds.add(input.kind);
                         completedSteps.add(step);
                         markStep(action);
@@ -414,6 +417,18 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                 const panel = await decor.getRanchDecorPanel(raw);
                 for (const entry of panel.placed.filter((row: any) => row.pendingGifts > 0)) {
                     await act('ranch_decor_gift', 'claimDecorReward', { slot: entry.slot });
+                }
+            });
+
+            await phase('open-shiny-gift', async () => {
+                if (!enabled('ranch_open_shiny_gift') || Date.now() < shinyGiftCheckAt) return;
+                // 复用本轮牧场库存；开箱仍按批次重新报价并校验锁定状态。
+                const gifts = (raw.bag?.physical_items || []).filter((item: any) =>
+                    Number(item.id) === 300001 && !item.is_locked && Number(item.count) > 0);
+                for (const gift of gifts) {
+                    checkpoint();
+                    shinyGiftCheckAt = Date.now() + 5 * 60_000;
+                    await act('ranch_open_shiny_gift', 'useItem', { uid: quantity(gift.uid), count: Number(gift.count) });
                 }
             });
 
@@ -541,10 +556,21 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             await phase('friends', async () => {
                 if (Object.keys(FRIEND_CONTROLS).some(canInteract)) {
                     checkpoint();
-                    patrolFriends ??= await getRanchFriendList(completedBatch => {
+                    const day = Math.floor((getServerTimeSec() + 8 * 3600) / 86400);
+                    if (friendOrderDay !== day) {
+                        friendOrderDay = day;
+                        nextFriendIndex = 0;
+                        friendVisits = 0;
+                        pendingFriend = null;
+                        patrolFriends = null;
+                        patrolStatusRefresh = { attempted: new Set<number>(), lastAt: 0, rejected: false };
+                    }
+                    const slice = { mosquitoPlaced: 0 };
+                    // 固定本轮次序，避免分片中途等级刷新后跳过或重复好友。
+                    patrolFriends ??= [...await getRanchFriendList(completedBatch => {
                         if (completedBatch) markStep();
                         checkpoint();
-                    });
+                    })].sort((a, b) => (b.bigFarmLevel || 0) - (a.bigFarmLevel || 0));
                     const blacklist = new Set(getRanchFriendBlacklist(process.env.FARM_ACCOUNT_ID));
                     const friends = patrolFriends.filter(friend => !blacklist.has(friend.gid));
                     if (!friends.length) return;
@@ -595,7 +621,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                                     log('牧场', `${nickname || friend.name}：${outcome.notice}`, {
                                         module: 'ranch', event: `ranch_${outcome.action}`, result: confirmed ? 'ok' : 'skipped',
                                     });
-                                }, pendingFriend.progress);
+                                }, pendingFriend.progress, slice);
                                 Object.assign(times, result.times);
                                 if (result.yielded) {
                                     throw Object.assign(new Error('牧场好友巡查让路'), { code: 'RANCH_PATROL_YIELD' });

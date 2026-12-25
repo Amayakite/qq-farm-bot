@@ -54,6 +54,32 @@ export async function activateSavedAccount(ctx: AdminContext, accountId: string,
 
 function mountAccountRoutes(app: Application, ctx: AdminContext): void {
 
+    app.get('/api/accounts/:id/harvest-link', (req: Request, res: Response) => {
+        try {
+            const id = resolveAccId(ctx, req.params.id, (req as any).auth);
+            if (!id || id !== req.params.id) return res.status(404).json({ ok: false, error: '账号不存在' });
+            const data = store.getHarvestLinkSettings(id);
+            if (!data) return res.status(404).json({ ok: false, error: '账号不存在' });
+            res.json({ ok: true, data });
+        } catch (error) { handleApiError(res, error); }
+    });
+
+    app.put('/api/accounts/:id/harvest-link', (req: Request, res: Response) => {
+        try {
+            const auth = (req as any).auth;
+            const id = resolveAccId(ctx, req.params.id, auth);
+            const main = req.body?.mainAccountId;
+            if (main !== null && (typeof main !== 'string' || !main))
+                return res.status(400).json({ ok: false, error: '请选择大号或明确解除关联' });
+            if (!id || id !== req.params.id || (main && resolveAccId(ctx, main, auth) !== main))
+                return res.status(404).json({ ok: false, error: '账号不存在' });
+            const result = store.setHarvestLink(id, main);
+            if (result.status) return res.status(result.status).json({ ok: false, error: result.error });
+            ctx.provider.syncHarvestLink?.(id);
+            res.json({ ok: true, data: result.data });
+        } catch (error) { handleApiError(res, error); }
+    });
+
     // API: 账号管理
     app.get('/api/accounts', (req: Request, res: Response) => {
         try {

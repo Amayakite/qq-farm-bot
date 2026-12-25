@@ -17,6 +17,7 @@ import PushChannelsManager from '@/components/settings/PushChannelsManager.vue'
 import ReleaseRollbackPanel from '@/components/settings/ReleaseRollbackPanel.vue'
 import GiftCodeRedeemCard from '@/components/settings/GiftCodeRedeemCard.vue'
 import AccountAvatar from '@/components/ui/AccountAvatar.vue'
+import HarvestLinkSettings from '@/components/settings/HarvestLinkSettings.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
@@ -905,6 +906,8 @@ const localAutomationSettings = ref({
     friend_bad: true,
     friend_help_exp_limit: false,
     friend_help_protect_dog_ignore_exp_limit: true,
+    friend_close_help_harvest: false,
+    friend_close_help_plant: false,
     fertilizer_gift: false,
     fertilizer_buy_organic: false,
     fertilizer_buy_normal: false,
@@ -963,6 +966,8 @@ function syncLocalAutomationSettings() {
         friend_bad: false,
         friend_help_exp_limit: false,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_close_help_harvest: false,
+        friend_close_help_plant: false,
         fertilizer_gift: false,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
@@ -997,6 +1002,8 @@ function syncLocalAutomationSettings() {
         friend_bad: false,
         friend_help_exp_limit: false,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_close_help_harvest: false,
+        friend_close_help_plant: false,
         fertilizer_gift: false,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
@@ -1793,6 +1800,14 @@ onBeforeUnmount(() => {
               清理已停止账号 ({{ stoppedAccountsCount }})
             </button>
           </div>
+
+          <HarvestLinkSettings
+            v-if="currentAccountId"
+            :key="currentAccountId"
+            :account-id="currentAccountId"
+            :accounts="accounts"
+            @open-account="accountStore.selectAccount($event)"
+          />
 
           <ConfirmModal
             :show="showDeleteConfirm"

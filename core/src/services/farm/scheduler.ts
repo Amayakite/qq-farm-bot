@@ -221,7 +221,7 @@ function autoHarvestLandIds(status: any): number[] {
  * 催熟施肥后只重查并收获一次，避免形成请求循环。
  * 跟随收获也会走多季补肥：这批作物进入下一季后，主循环里的补肥已经跑完了。
  */
-async function harvestMatureOwnLandsOnce(actions: string[], propagateErrors: boolean = false): Promise<number> {
+async function harvestMatureOwnLandsOnce(actions: string[], propagateErrors: boolean = false, automatic = false): Promise<number> {
     let latest: any;
     try {
         latest = await getAllLands();
@@ -239,24 +239,26 @@ async function harvestMatureOwnLandsOnce(actions: string[], propagateErrors: boo
     if (harvestable.length === 0) return 0;
 
     try {
-        const harvestReply = await harvest(harvestable);
-        actions.push(`施肥后收获${harvestable.length}`);
-        recordOperation('harvest', harvestable.length);
+        const harvestReply = await harvest(harvestable, true, automatic);
+        const completed = harvestReply.linkedHarvestLandIds ?? harvestable;
+        if (!completed.length) return 0;
+        actions.push(`施肥后收获${completed.length}`);
+        recordOperation('harvest', completed.length);
         networkEvents.emit('farmHarvested', {
-            count: harvestable.length,
-            landIds: [...harvestable],
+            count: completed.length,
+            landIds: [...completed],
             opType: 'fertilizer_followup',
         });
-        log('收获', `施肥后立即收获 ${harvestable.length} 块土地`, {
+        log('收获', `施肥后立即收获 ${completed.length} 块土地`, {
             module: 'farm',
             event: '施肥后收获作物',
             result: 'ok',
-            count: harvestable.length,
-            landIds: [...harvestable],
+            count: completed.length,
+            landIds: [...completed],
         });
-        const classified = await resolveRemovableHarvestedLands(harvestable, harvestReply);
+        const classified = await resolveRemovableHarvestedLands(completed, harvestReply);
         await runMultiSeasonFertilizer(classified.growing, propagateErrors);
-        return harvestable.length;
+        return completed.length;
     } catch (e: any) {
         logWarn('收获', `施肥后立即收获失败: ${e.message}`, {
             module: 'farm',
@@ -288,9 +290,9 @@ async function runFarmOperation(
             if (ids.includes(toNum(land.id))) lastHarvestAttempt.set(toNum(land.id), cropKey(land));
         }
         try {
-            const reply = await harvest(ids, isAll);
+            const reply = await harvest(ids, isAll, !!automatic);
             const updated = reply.land || [];
-            const completed = isAll ? ids : ids.filter(id => updated.some((land: any) => toNum(land.id) === id));
+            const completed = reply.linkedHarvestLandIds ?? (isAll ? ids : ids.filter(id => updated.some((land: any) => toNum(land.id) === id)));
             if (!completed.length) return;
             harvestedLandIds.push(...completed);
             harvestReply.land.push(...updated);
@@ -557,7 +559,7 @@ async function runFarmOperation(
                 const count = await runRipeningFertilizer(getAutomation(), fertilizerSnapshot, propagateErrors);
                 if (count > 0) {
                     actions.push(`催熟${count}`);
-                    await harvestMatureOwnLandsOnce(actions, propagateErrors);
+                    await harvestMatureOwnLandsOnce(actions, propagateErrors, !!automatic);
                 }
             } catch (e: any) {
                 logWarn('施肥', `巡田时施肥失败: ${e.message}`);

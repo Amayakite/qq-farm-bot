@@ -377,7 +377,7 @@ function buildActivityDirectory(windows: any[], season: any, shop: any, solarTer
     for (const window of windows) {
         const id = String(window?.id || '').trim();
         if (!id) continue;
-        const shareInstance = shareRewardInstances.find(entry => entry.activityId === id);
+        const shareInstance = shareRewardInstances.find(entry => !entry.hideInDirectory && entry.activityId === id);
         const instanceId = shareInstance?.activityId || window.instanceId || null;
         const placeholder = pendingContent.activities.find(entry => entry.activityIds.includes(id));
         const name = shareInstance?.title || String(window?.name || '').trim() || placeholder?.name || `活动 ${id}`;
@@ -606,6 +606,7 @@ const friendRecallService = createFriendRecallService({
 module.exports = {
     // 仅 endpoints.ts 中登记的方法可从面板调用。自动化读取留在账号 worker。
     ...travelService,
+    ...require('./activity-center/winter-wish').createWinterWishActivityService(),
     ...friendRecallService,
     ...createInviteGiftsService({
         types, sendMsgAsync, getServerTimeSec, getBag, getBagItems, int64String, int64Number,

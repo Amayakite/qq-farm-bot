@@ -151,6 +151,9 @@ function createWorkerManager(options: WorkerManagerOptions) {
         workers[account.id] = {
             process: child,
             accountKey: accountSessionKey(account),
+            ownerId: account.ownerId,
+            startedAt: Date.now(),
+            sessionEpoch: require('node:crypto').randomUUID(),
             status: null,
             logs: [],
             requests: new Map(),
@@ -212,6 +215,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
             if (!sessionId) claimLoginCode?.(account);
             child.send({
                 type: 'start',
+                sessionEpoch: workers[account.id].sessionEpoch,
                 config: {
                     code: sessionId ? undefined : account.code,
                     accountId: String(account.id), accountKey: accountSessionKey(account), sessionId,
@@ -363,6 +367,24 @@ function createWorkerManager(options: WorkerManagerOptions) {
             const accountUpdate: any = { id: accountId };
             let profileChanged = false;
 
+            // A main account can connect after its linked accounts have already started.
+            const liveGid = Number(profile.gid);
+            if (connected && Number.isSafeInteger(liveGid) && liveGid > 0 && worker.linkedGid !== liveGid) {
+                worker.linkedGid = liveGid;
+                try {
+                    const store = require('../models/store');
+                    const account = store.getAccountById(accountId);
+                    if (account && worker.accountKey === accountSessionKey(account) && account.ownerId === worker.ownerId) {
+                        for (const id of store.getHarvestLink(accountId).altAccountIds) {
+                            const target = workers[id];
+                            const alt = store.getAccountById(id);
+                            if (target && !target.stopping && alt && alt.ownerId === account.ownerId
+                                && target.ownerId === alt.ownerId && target.accountKey === accountSessionKey(alt))
+                                target.process.send({ type: 'config_sync', config: buildConfigSnapshotForAccount(id) });
+                        }
+                    }
+                } catch { /* Main login is independent of optional harvest links. */ }
+            }
             if (profile.name) {
                 const newNick = String(profile.name).trim();
                 if (newNick && newNick !== '未知' && newNick !== '未登录') {
@@ -559,6 +581,16 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 if (worker_process && worker_process.process) {
                     worker_process.process.send({ type: 'config_sync', config: buildConfigSnapshotForAccount(accountId) });
                 }
+            }
+        } else if (msg.type === 'linked_harvest_ready' || msg.type === 'linked_harvest_actor') {
+            try {
+                if (!worker.ownerId || !require('../models/user-store').canRunAccounts(worker.ownerId)) return;
+                require('../services/linked-harvest').relayLinkedHarvest(String(accountId), msg, workers,
+                    (reason: string) => log('错误', `收获关联消息未转发（${msg?.type}）：${reason}`, {
+                        accountId: String(accountId), accountName: worker.name,
+                    }));
+            } catch (error: any) {
+                log('错误', `收获关联消息转发失败：${error?.message || error}`, { accountId: String(accountId), accountName: worker.name });
             }
         } else if (msg.type === 'known_friend_gids_sync') {
             const { setKnownFriendGids } = require('../models/store');

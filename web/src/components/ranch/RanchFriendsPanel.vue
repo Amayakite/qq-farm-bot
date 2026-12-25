@@ -413,6 +413,7 @@ async function reloadList() {
               <span class="friend-main">
                 <span class="friend-name-row">
                   <strong class="friend-name" :title="entry.friend.name">{{ entry.friend.name }}</strong>
+                  <span v-if="entry.friend.bigFarmLevel > 0" class="f-tag shrink-0">牧场 Lv.{{ entry.friend.bigFarmLevel }}</span>
                   <span class="friend-gid">{{ entry.gid }}</span>
                 </span>
                 <span v-if="entry.statusId" :id="entry.statusId" class="friend-tags">

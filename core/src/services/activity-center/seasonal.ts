@@ -16,6 +16,9 @@ export const inviteGifts = {
 } as const;
 
 export const seasonalGroups = [
+    // 仅在账号回包包含该组或子活动时展示，不推测截止时间。
+    { key: 'winterwish', name: '雪乡围炉', groupId: '2026122200', beginTime: 0, endTime: 0,
+        children: ['2026122201', '2026122202', '2026122204', '2026122205'] as string[] },
     { ...plumBrew, children: [plumBrew.daily, plumBrew.brew] as string[] },
     { ...inviteGifts, children: [inviteGifts.progress, inviteGifts.items, inviteGifts.physical] as string[] },
 ] as const;

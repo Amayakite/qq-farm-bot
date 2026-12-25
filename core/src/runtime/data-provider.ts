@@ -120,6 +120,7 @@ function createDataProvider(options: DataProviderOptions) {
             const account = findAccountByAnyRef(accountRef);
             return account ? { id: account.id, ownerId: account.ownerId } : null;
         },
+        syncHarvestLink: (id: string) => broadcastConfigToWorkers(id),
         getAccountOwnerId: (id: string) => getStoredAccount(id)?.ownerId || '',
         getAccountHosting: (id: string) => getHosting(id, getStoredAccount(id)),
         getAccountsByOwner: (id: string) => {
@@ -466,7 +467,10 @@ function createDataProvider(options: DataProviderOptions) {
                 if (canRunAccount && !canRunAccount(acc)) throw Object.assign(new Error('所属租户已停用或到期'), { code: 'tenant_unavailable' });
                 store.setAccountRunState(acc.id, { runEnabled: true });
                 cancelRecovery?.(acc.id);
-                return recoverWxAccount(acc.id).catch(() => { throw Object.assign(new Error('微信授权恢复失败，请重新扫码'), { code: 'relogin_required' }); });
+                return recoverWxAccount(acc.id).catch((error: any) => {
+                    if (error?.code === 'relogin_required') throw Object.assign(new Error('微信授权恢复失败，请重新扫码'), { code: 'relogin_required' });
+                    throw Object.assign(new Error('微信授权暂时无法恢复，请稍后重试'), { code: 'wx_recovery_pending' });
+                });
             }
             ensureCanRequestStart(acc);
             const account = store.setAccountRunState(acc.id, { runEnabled: true });

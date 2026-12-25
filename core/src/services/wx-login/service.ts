@@ -385,7 +385,9 @@ export class WxLoginService {
             if (response.status < 200 || response.status >= 300) throw new Error(`微信授权服务请求失败 (HTTP ${response.status})`);
             const data = JSON.parse(response.body.toString('utf8'));
             const code = numericCode(data?.code);
-            if (code !== 0) throw new Error(`微信授权服务拒绝请求 (code=${code ?? 'unknown'})`);
+            if (code !== 0) throw Object.assign(new Error('微信授权服务拒绝请求'), {
+                wxStage: url === LOGIN_BUFFER_URL ? 'login_buffer' : 'refresh_token', wxCode: code,
+            });
             return data;
         };
         const body = JSON.stringify({ userInfo: { openId: credentials.openid, refreshToken: credentials.refreshToken, accessToken: credentials.accessToken, loginType: 'WX' } });

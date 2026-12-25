@@ -129,8 +129,11 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         friend_help: true,
         friend_bad: true,
         friend_help_protect_dog_ignore_exp_limit: true,
+        friend_close_help_harvest: false,
+        friend_close_help_plant: false,
         task: true,
         fertilizer_gift: false,
+        open_companion_gift: false,
         fertilizer_buy_organic: false,
         fertilizer_buy_normal: false,
         mystery_shop_auto_buy: false,
@@ -477,7 +480,7 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 cfg.automation[k] = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : '';
             } else if (k === 'rare_shop_stagger_minutes') {
                 cfg.automation[k] = Math.min(59, Math.max(0, Math.floor(Number(v) || 0)));
-            } else if (k === 'bag_smart' || k.startsWith('rare_shop_')) {
+            } else if (k === 'open_companion_gift' || k === 'friend_close_help_harvest' || k === 'friend_close_help_plant' || k === 'bag_smart' || k.startsWith('rare_shop_')) {
                 (cfg.automation as any)[k] = v === true;
             } else if (k === 'close_friend_auto_gids' || k === 'travel_auto_invite_uids' || k === 'travel_auto_accept_uids') {
                 cfg.automation[k] = Array.isArray(v)

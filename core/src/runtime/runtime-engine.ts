@@ -135,7 +135,7 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         canRunAccount: (account: Account) => canRunAccounts(account.ownerId),
         isRecoveryQueued: (id: string) => recoveryQueue.has(id) || wxRecovery.isPending(id),
         hasWxCredentials: (account: Account) => wxRecovery.hasCredentials(account),
-        recoverWxAccount: (id: string) => wxRecovery.recoverNow(id),
+        recoverWxAccount: (id: string) => wxRecovery.requestRecovery(id),
         stopWxRecovery: (id: string) => wxRecovery.stop(id),
         cancelRecovery: (id: string) => recoveryQueue.delete(id),
         recoverTenantAccounts: queueAccountsForRecovery,

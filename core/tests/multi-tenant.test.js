@@ -635,7 +635,7 @@ test('账号读写响应只包含当前租户可见的账号且不回传 Code', 
         '../../models/store': store,
     });
     const routes = new Map();
-    const app = Object.fromEntries(['get', 'post', 'delete'].map(method => [
+    const app = Object.fromEntries(['get', 'post', 'delete', 'put'].map(method => [
         method, (route, ...handlers) => routes.set(`${method} ${route}`, handlers.at(-1)),
     ]));
     const ctx = { provider: { getAccounts: () => ({ accounts, nextId: 3 }), stopAccount() {} } };
@@ -647,6 +647,9 @@ test('账号读写响应只包含当前租户可见的账号且不回传 Code', 
         routes.get(route)(req, res);
         assert.deepEqual(data, { accounts: [{ id: '2', ownerId: 'tenant-a', name: 'a-account' }] });
     }
+    const denied = { status(code) { assert.equal(code, 404); return this; }, json(body) { assert.equal(body.ok, false); } };
+    routes.get('get /api/accounts/:id/harvest-link')({ ...req, params: { id: '1' } }, denied);
+    routes.get('put /api/accounts/:id/harvest-link')({ ...req, body: { mainAccountId: '1' } }, denied);
     await routes.get('delete /api/accounts/:id')(req, res);
     assert.deepEqual(data, { accounts: [] });
 });

@@ -213,6 +213,8 @@ async function loadProto(): Promise<void> {
     types.UnlockItemsReply = root.lookupType('gamepb.itempb.UnlockItemsReply');
     types.PlantRequest = root.lookupType('gamepb.plantpb.PlantRequest');
     types.PlantReply = root.lookupType('gamepb.plantpb.PlantReply');
+    types.CheckCanHelpRequest = root.lookupType('gamepb.plantpb.CheckCanHelpRequest');
+    types.CheckCanHelpReply = root.lookupType('gamepb.plantpb.CheckCanHelpReply');
 
     // 商店
     types.ShopProfilesRequest = root.lookupType('gamepb.shoppb.ShopProfilesRequest');
@@ -232,6 +234,7 @@ async function loadProto(): Promise<void> {
     }
     for (const name of [
         'CheckIntimacyWeeklyLimitRequest', 'CheckIntimacyWeeklyLimitReply',
+        'GetCloseFriendsRequest', 'GetCloseFriendsReply',
         'GetCloseFriendInteractionsRequest', 'GetCloseFriendInteractionsReply',
         'ClaimCloseFriendRewardRequest', 'ClaimCloseFriendRewardReply',
     ]) {

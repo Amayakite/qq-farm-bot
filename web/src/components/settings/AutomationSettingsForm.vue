@@ -121,6 +121,7 @@ const ranchSwitches = [
   ['ranch_lab_paid', '允许自动培育额外消耗点券'],
   ['ranch_decor_place', '自动放置闪耀动物'],
   ['ranch_decor_gift', '自动领取闪耀礼包'],
+  ['ranch_open_shiny_gift', '自动打开未锁定的闪耀礼包'],
   ['ranch_illustrated', '自动领取图鉴奖励'],
   ['ranch_share', '每日分享礼包'],
   ['ranch_daily_benefit', '每日商城福利'],
@@ -129,7 +130,7 @@ const ranchFriendSwitches = [
   ['ranch_friend_steal', '自动偷取产物'],
   ['ranch_friend_produce', '自动帮忙生产'],
   ['ranch_friend_clean', '自动清理'],
-  ['ranch_stroke', '自动抚摸动物'],
+  ['ranch_stroke', '自动抚摸动物（每日优先高等级牧场）'],
   ['ranch_friend_mosquito', '自动放蚊子'],
 ] as const
 const ranchStrategies = [
@@ -254,6 +255,7 @@ const ranchStrategies = [
             </div>
             <div class="automation-setting-item">
               <BaseSwitch v-model="settings.automation.fertilizer_gift" class="automation-setting-item" label="自动填充化肥" />
+              <BaseSwitch v-model="settings.automation.open_companion_gift" class="automation-setting-item" label="每日自动打开同气连枝礼包" />
             </div>
             <div class="automation-setting-item">
               <HourInput
@@ -482,6 +484,8 @@ const ranchStrategies = [
                 <BaseSwitch v-model="settings.automation.friend_bad" class="automation-setting-item" label="自动捣乱" />
               </div>
               <div class="automation-setting-item">
+                <BaseSwitch v-model="settings.automation.friend_close_help_harvest" class="automation-setting-item" label="密友 4 级自动帮收" />
+                <BaseSwitch v-model="settings.automation.friend_close_help_plant" class="automation-setting-item" label="密友 4 级自动帮种（消耗自己的背包种子）" />
                 <BaseSwitch v-model="settings.automation.friend_help_exp_limit" class="automation-setting-item" label="经验满不帮忙" />
               </div>
               <div class="automation-setting-item">

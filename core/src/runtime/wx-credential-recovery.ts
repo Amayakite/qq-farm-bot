@@ -13,6 +13,17 @@ function createWxCredentialRecovery(deps: any) {
     const timers = new Map<string, NodeJS.Timeout>();
     const operations = new Map<string, Promise<any>>();
     const recoveries = new Map<string, Promise<boolean>>();
+    // Only count explicit gateway rejections for this credential revision.
+    const rejected = new Map<string, { revision: string; count: number }>();
+    function rejectionCount(account: any): number {
+        const entry = rejected.get(String(account.id));
+        if (!entry) return 0;
+        try {
+            if (credentials.readWxCredentials(account)?.revision === entry.revision) return entry.count;
+        } catch { /* A removed credential cannot carry a rejection forward. */ }
+        rejected.delete(String(account.id));
+        return 0;
+    }
     const failures = new Map<string, number>();
     const scheduledRecoveries = new Set<string>();
     let closed = false;
@@ -49,10 +60,11 @@ function createWxCredentialRecovery(deps: any) {
     function schedule(id: string, delay: number, recovery = false) {
         clear(id);
         if (closed || !eligible(accountFor(id))) return;
+        const scheduled = accountFor(id);
         const timer = setTimeout(() => {
             timers.delete(id);
             scheduledRecoveries.delete(id);
-            void tick(id);
+            if (sameIdentity(scheduled, accountFor(id))) void tick(id);
         }, delay);
         timer.unref?.();
         timers.set(id, timer);
@@ -65,6 +77,9 @@ function createWxCredentialRecovery(deps: any) {
         }
         let saved = credentials.readWxCredentials(account);
         if (!saved) throw new Error('微信授权不存在');
+        const id = String(account.id);
+        const prior = rejectionCount(account);
+        if (prior >= MAX_FAILURES) throw Object.assign(new Error('微信授权需重新扫码'), { code: 'relogin_required' });
         let revision = saved.revision;
         const persist = (next: any) => {
             const current = accountFor(String(account.id));
@@ -85,10 +100,22 @@ function createWxCredentialRecovery(deps: any) {
                 if (closed) throw new Error('服务正在关闭');
             });
         } catch (error: any) {
+            const current = accountFor(id);
+            if (closed || !sameIdentity(account, current) || !eligible(current)
+                || credentials.readWxCredentials(current)?.revision !== revision) throw error;
+            const stage = error?.wxStage ?? error?.stage;
+            const code = error?.wxCode ?? error?.code;
+            if (stage === 'login_buffer' && String(code) === '-101') {
+                rejected.set(id, { revision, count: prior + 1 });
+                if (prior + 1 >= MAX_FAILURES) throw Object.assign(new Error('微信授权需重新扫码'), { code: 'relogin_required' });
+            } else {
+                rejected.delete(id);
+            }
             if (!closed && allowBufferFallback && rotated && error?.wxLoginBufferFailed && saved.loginBuffer) return saved;
             throw error;
         }
         persist(fresh);
+        rejected.delete(id);
         return saved;
     }
     async function doRecover(id: string): Promise<boolean> {
@@ -105,19 +132,37 @@ function createWxCredentialRecovery(deps: any) {
         store.addOrUpdateAccount({ id, code });
         const updated = accountFor(id);
         if (!eligible(updated) || isRunning(id)) return false;
-        return !!(await startWorker(updated));
+        const started = !!(await startWorker(updated));
+        if (started) rejected.delete(id);
+        return started;
     }
     function recoverNow(idInput: string): Promise<boolean> {
         const id = String(idInput);
+        const requested = accountFor(id);
         const pending = recoveries.get(id);
         if (pending) return pending;
-        const task = locked(id, () => doRecover(id)).finally(() => {
+        const task = locked(id, async () => {
+            if (!sameIdentity(requested, accountFor(id))) return false;
+            return doRecover(id);
+        }).finally(() => {
             if (recoveries.get(id) === task) recoveries.delete(id);
             onStateChanged?.(id);
         });
         recoveries.set(id, task);
         onStateChanged?.(id);
         return task;
+    }
+    async function requestRecovery(id: string) {
+        const account = accountFor(id);
+        try {
+            return await recoverNow(id);
+        } catch (error: any) {
+            if (error?.code !== 'relogin_required' && sameIdentity(account, accountFor(id))
+                && eligible(accountFor(id)) && hasCredentials(account) && !isRunning(id)) {
+                schedule(id, RETRY_MS, true);
+            }
+            throw error;
+        }
     }
     async function tick(id: string) {
         const account = accountFor(id);
@@ -128,24 +173,33 @@ function createWxCredentialRecovery(deps: any) {
             failures.delete(id);
             schedule(id, KEEPALIVE_MS);
         } catch {
+            if (closed || !sameIdentity(account, accountFor(id)) || !eligible(accountFor(id))) return;
+            if (rejectionCount(account) >= MAX_FAILURES) {
+                log('系统', '微信连续三次拒绝登录票据，请重新扫码', { accountId: id, stage: 'login_buffer', code: -101 });
+                onStateChanged?.(id);
+                return;
+            }
             const count = (failures.get(id) || 0) + 1;
             failures.set(id, count);
-            log('系统', count >= MAX_FAILURES ? '微信授权自动恢复失败，请重新扫码' : '微信授权续期失败，稍后重试', { accountId: id });
-            if (count < MAX_FAILURES) schedule(id, RETRY_MS, !isRunning(id));
+            const delay = Math.min(KEEPALIVE_MS, RETRY_MS * 2 ** Math.min(count - 1, 5));
+            log('系统', '微信授权续期暂未成功，稍后重试', { accountId: id, delay });
+            schedule(id, delay, !isRunning(id));
         }
     }
     function adopt(account: any, immediate = false) {
         const id = String(account?.id || '');
         if (!id || !eligible(account) || !hasCredentials(account)) return false;
+        if (rejectionCount(account) >= MAX_FAILURES) return false;
         if (!timers.has(id) && !recoveries.has(id)) schedule(id, immediate ? 1500 + Math.floor(Math.random() * 5000) : KEEPALIVE_MS, immediate);
         return true;
     }
     function onDisconnected(account: any) {
         if (!eligible(account) || !hasCredentials(account)) return;
+        if (rejectionCount(account) >= MAX_FAILURES) return;
         failures.delete(String(account.id));
         schedule(String(account.id), RETRY_MS, true);
     }
-    function stop(id: string) { clear(String(id)); failures.delete(String(id)); }
+    function stop(id: string) { rejected.delete(String(id)); clear(String(id)); failures.delete(String(id)); }
     async function stopAll() {
         closed = true;
         for (const id of timers.keys()) clear(id);
@@ -158,7 +212,7 @@ function createWxCredentialRecovery(deps: any) {
             ]);
         } finally { if (timeout) clearTimeout(timeout); }
     }
-    return { hasCredentials, adopt, onDisconnected, recoverNow, stop, stopAll, isPending: (id: string) => recoveries.has(String(id)) || scheduledRecoveries.has(String(id)) };
+    return { hasCredentials, adopt, onDisconnected, recoverNow, requestRecovery, stop, stopAll, isPending: (id: string) => recoveries.has(String(id)) || scheduledRecoveries.has(String(id)) };
 }
 
 module.exports = { createWxCredentialRecovery };

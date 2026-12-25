@@ -37,6 +37,10 @@ const pages = registerPages({
     props: entry => ({ activityId: entry.instanceId || entry.activityIds.find(id => id === '2026111801') }),
     image: '/activity-assets/friend-recall/icon.png',
   },
+  winterwish: {
+    load: () => import('@/views/activity-center/WinterWishPage.vue'),
+    image: '/activity-assets/winter-wish/icon_skinLottery.png',
+  },
   chuanshu: {
     load: () => import('@/views/activity-center/ChuanShuActivityPage.vue'),
     image: '/activity-assets/chuanshu/petTravelDogIcon/icon_petTravel_dog_0.png',

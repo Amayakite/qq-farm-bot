@@ -544,6 +544,9 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
             }
             res.json({ ok: true });
         } catch (e: any) {
+            if (e?.code === 'wx_recovery_pending') {
+                return res.status(503).json({ ok: false, error: e.message, errorType: e.code });
+            }
             if (e?.code === 'relogin_required' || e?.code === 'tenant_unavailable') {
                 return res.status(409).json({ ok: false, error: e.message, errorType: e.code });
             }

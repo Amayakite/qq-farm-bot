@@ -59,6 +59,7 @@ export const RANCH_AUTOMATION_DEFAULTS = {
     ranch_lab_auto: false,
     ranch_decor_place: false,
     ranch_decor_gift: false,
+    ranch_open_shiny_gift: false,
     ranch_check_minutes: 5,
     ranch_strategy: 'level' as 'level' | 'preferred' | 'bag_priority',
     ranch_bag_fallback: 'level' as 'level' | 'preferred',

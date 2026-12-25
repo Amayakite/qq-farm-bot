@@ -125,3 +125,53 @@ test('a temporary login-buffer failure can recover with the saved buffer after t
     assert.equal(credentials.readWxCredentials(f.get()).refreshToken, 'rotated');
     assert.equal(f.starts(), 1);
 });
+
+test('only consecutive login_buffer -101 blocks automatic renewal and a new scan resets it', async t => {
+    let calls = 0;
+    const f = fixture(t, {
+        async refreshCredentials(old, rotate) {
+            calls++;
+            rotate({ ...old, refreshToken: 'rotated-' + calls });
+            if (calls === 3) throw new Error('timeout');
+            throw Object.assign(new Error('rejected'), { stage: 'login_buffer', code: -101 });
+        },
+    });
+    for (let attempt = 1; attempt <= 5; attempt++)
+        await assert.rejects(f.recovery.recoverNow('1'), err => err.code !== 'relogin_required');
+    await assert.rejects(f.recovery.recoverNow('1'), { code: 'relogin_required' });
+    assert.equal(f.recovery.adopt(f.get()), false);
+    await assert.rejects(f.recovery.recoverNow('1'), { code: 'relogin_required' });
+    assert.equal(calls, 6);
+    credentials.saveWxCredentials(f.get(), f.initial);
+    await assert.rejects(f.recovery.recoverNow('1'), /rejected/);
+    assert.equal(calls, 7);
+});
+
+test('transient manual failure schedules recovery without requiring a new scan', async t => {
+    const f = fixture(t, { async refreshCredentials() { throw new Error('timeout'); } });
+    await assert.rejects(f.recovery.requestRecovery('1'), /timeout/);
+    assert.equal(f.recovery.isPending('1'), true);
+    f.recovery.stop('1');
+    assert.equal(f.recovery.isPending('1'), false);
+});
+
+test('pending recovery never schedules or starts for a reassigned tenant', async t => {
+    const entered = deferred();
+    const proceed = deferred();
+    const f = fixture(t, {
+        async refreshCredentials(old, rotate) {
+            entered.resolve();
+            await proceed.promise;
+            rotate(old);
+            return old;
+        },
+        async issueCode() { assert.fail('cannot issue for another tenant'); },
+    });
+    const task = f.recovery.requestRecovery('1');
+    await entered.promise;
+    f.set({ ...f.get(), ownerId: 'tenant-b', createdAt: 200 });
+    proceed.resolve();
+    await assert.rejects(task);
+    assert.equal(f.recovery.isPending('1'), false);
+    assert.equal(f.starts(), 0);
+});

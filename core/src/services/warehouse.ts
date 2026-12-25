@@ -25,6 +25,7 @@ const FERTILIZER_CONTAINER_LIMIT_HOURS: number = 990;
 const NORMAL_CONTAINER_ID: number = 1011;
 const ORGANIC_CONTAINER_ID: number = 1012;
 const CHARITY_SETTLEMENT_GIFT_ID: number = 101604;
+const COMPANION_GIFT_ID: number = 101351;
 const SPECIAL_GIFT_CHECK_COOLDOWN_MS: number = 5 * 60 * 1000;
 const NORMAL_FERTILIZER_ITEM_HOURS: Map<number, number> = new Map([
     [80001, 1], [80002, 4], [80003, 8], [80004, 12],
@@ -35,6 +36,8 @@ const ORGANIC_FERTILIZER_ITEM_HOURS: Map<number, number> = new Map([
 let fertilizerGiftDoneDateKey: string = '';
 let fertilizerGiftLastOpenAt: number = 0;
 let charitySettlementGiftLastOpenAt: number = 0;
+let companionGiftDoneDateKey: string = '';
+let companionGiftLastCheckAt: number = 0;
 let pendingBagRequest: Promise<any> | null = null;
 
 // ============ API ============
@@ -95,9 +98,10 @@ async function sellItems(items: any[]): Promise<any> {
     return types.SellReply.decode(replyBody);
 }
 
-async function useItem(itemId: number, count: number = 1, landIds: number[] = [], uid: number = 0): Promise<any> {
+async function useItem(itemId: number, count: number = 1, landIds: number[] = [], uid: number = 0, stillEnabled?: () => boolean): Promise<any> {
     if (landIds.length > 0) throw new Error('新版物品使用协议不再接受 landIds');
     const bagReply: any = await getBag();
+    if (stillEnabled && !stillEnabled()) throw new Error('开箱配置已变化');
     const matchingItems: any[] = getBagItems(bagReply).filter((item: any) => (
         toNum(item && item.id) === itemId && (uid <= 0 || toNum(item && item.uid) === uid)
     ));
@@ -452,6 +456,54 @@ async function openCharitySettlementGiftPacksSilently(): Promise<number> {
         logWarn('仓库', `打开公益小红花结算礼包失败: ${e.message}`, {
             module: 'warehouse',
             event: 'charity_settlement_gift_open',
+            result: 'error',
+        });
+        return 0;
+    }
+}
+
+async function openCompanionGiftPacksSilently(enabled: () => boolean): Promise<number> {
+    if (!enabled() || companionGiftDoneDateKey === getSystemDateKey()) return 0;
+    // farm 班次约 3~5 秒一次，包里没有礼包时也要限频查背包，避免空转刷 GetBag。
+    const now: number = Date.now();
+    if (now - companionGiftLastCheckAt < SPECIAL_GIFT_CHECK_COOLDOWN_MS) return 0;
+    companionGiftLastCheckAt = now;
+
+    try {
+        const bagReply: any = await getBag();
+        const giftItems: any[] = getBagItems(bagReply).filter((item: any) => (
+            toNum(item?.id) === COMPANION_GIFT_ID
+            && !isItemLocked(item)
+            && toNum(item?.count) > 0
+        ));
+        if (giftItems.length === 0) return 0;
+
+        let opened: number = 0;
+        for (const item of giftItems) {
+            const count: number = Math.max(1, toNum(item?.count));
+            try {
+                if (!enabled()) break;
+                await useItem(COMPANION_GIFT_ID, count, [], toNum(item?.uid), enabled);
+                opened += count;
+            } catch {
+                // Retry on a later pass if the bag changed or the request failed.
+            }
+        }
+
+        if (opened > 0) {
+            companionGiftDoneDateKey = getSystemDateKey();
+            log('仓库', `自动打开同气连枝礼包 x${opened}`, {
+                module: 'warehouse',
+                event: 'open_companion_gift',
+                result: 'ok',
+                count: opened,
+            });
+        }
+        return opened;
+    } catch (e: any) {
+        logWarn('仓库', `打开同气连枝礼包失败: ${e.message}`, {
+            module: 'warehouse',
+            event: 'open_companion_gift',
             result: 'error',
         });
         return 0;
@@ -821,6 +873,7 @@ module.exports = {
     batchUseItems,
     openFertilizerGiftPacksSilently,
     openCharitySettlementGiftPacksSilently,
+    openCompanionGiftPacksSilently,
     getFertilizerGiftDailyState: () => ({
         key: 'fertilizer_gift_open',
         doneToday: fertilizerGiftDoneDateKey === getSystemDateKey(),

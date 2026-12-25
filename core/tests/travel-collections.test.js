@@ -39,3 +39,10 @@ test('旅行自动激活不能消耗货币、额外副本、普通藏品或继�
     ];
     assert.deepEqual(travelActivationCandidates({ series: [{ items }] }).map(row => row.collectionId), [730016]);
 });
+
+test('older snapshots without travel rows cannot hide the built-in series on a subsequent read', () => {
+    const snapshot = collections => normalizeCollections({ details: [{ category: 1, collections }] }).series.find(row => row.id === 3002);
+    assert.equal(snapshot([]).totalCount, 6);
+    assert.equal(snapshot([{ collection_id: '730016', star_level: 1, own_count: '0' }]).activatedCount, 1);
+    assert.equal(snapshot([]).activatedCount, 0);
+});

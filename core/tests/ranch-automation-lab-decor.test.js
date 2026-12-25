@@ -9,6 +9,9 @@ function harness() {
     const auto = { ranch_lab_auto: true, ranch_decor_place: true, ranch_decor_gift: true, ranch_check_minutes: 5 };
     const quotes = [];
     const writes = [];
+    const roster = [];
+    const visits = [];
+    const blacklist = [];
     const labState = { used: 0, blockedOnce: false };
     const decorState = {
         placed: [{ slot: 1, name: '火鸡', pendingGifts: 2, nextDropAtMs: 0 }],
@@ -21,7 +24,8 @@ function harness() {
     const filename = require.resolve('../dist/services/ranch/automation');
     const realRequire = createRequire(filename);
     const modules = {
-        '../../models/store': { getAutomation: () => auto },
+        '../../models/store': { getAutomation: () => auto, getRanchFriendBlacklist: () => blacklist },
+        './friend-roster': { getRanchFriendList: async () => roster },
         './transport': { isUnlocked: () => true, inScene: fn => fn({}) },
         './state': { loadRaw: async () => raw, snapshot: () => ({ facilities: [], serverTime: clock.now }), inventory: () => [] },
         './lab': {
@@ -44,6 +48,7 @@ function harness() {
         './actions': {
             prepareAction: async (action, input) => {
                 quotes.push({ action, input });
+                if (action === 'useItem') return { expected: {}, label: '开箱', costItems: [{ id: input.uid === '4' ? 42 : 300001 }], rewards: [], skipped: false, count: input.count };
                 if (action === 'research') {
                     if (labState.blockedOnce)
                         throw Object.assign(new Error('点券不足'), { code: 'INSUFFICIENT_BALANCE' });
@@ -73,7 +78,14 @@ function harness() {
         },
         './context': { getAmbientSendContext: () => null, runWithSendContext: (_context, fn) => fn() },
         './daily': { markTasksChanged() {} },
-        './friends': { getInteractionQuotaResetAt: () => 0 },
+        './friends': {
+            getInteractionQuotaResetAt: () => 0,
+            getInteractionTimes: async () => ({ stroke: 20 }),
+            automateFriend: async gid => {
+                visits.push(gid);
+                return { times: { stroke: 10 } };
+            },
+        },
         '../../utils/utils': { log: (...args) => logs.push(args), getServerTimeSec: () => clock.now / 1000, randomDelay: async () => {} },
     };
     const logs = [];
@@ -83,7 +95,7 @@ function harness() {
         Date: class extends Date { static now() { return clock.now; } },
         require: key => Object.hasOwn(modules, key) ? modules[key] : realRequire(key),
     }, { filename });
-    return { clock, auto, quotes, writes, routine: module.exports, decorState, labState, logs };
+    return { roster, visits, blacklist, raw, clock, auto, quotes, writes, routine: module.exports, decorState, labState, logs };
 }
 
 test('牧场自动化：每周培育方案、自动放置和领取闪耀礼包按开关顺序执行', async () => {
@@ -145,4 +157,33 @@ test('自动培育必须单独允许点券消费，拒绝后仍可领取礼包',
         assert.equal(h.writes.some(row => row.action === 'research'), allowed);
         assert.ok(h.writes.some(row => row.action === 'claimDecorReward'));
     }
+});
+
+test('闪耀礼包只打开授权账号的未锁定批次，报价变化时跳过', async () => {
+    for (const enabled of [false, true]) {
+        const h = harness();
+        h.auto.ranch_open_shiny_gift = enabled;
+        h.raw.bag.physical_items = [
+            { id: 300001, uid: 1, count: 2 },
+            { id: 300001, uid: 2, count: 3, is_locked: true },
+            { id: 101351, uid: 3, count: 1 },
+            { id: 300001, uid: 4, count: 1 },
+        ];
+        await h.routine.run();
+        const opened = h.writes.filter(row => row.action === 'useItem');
+        assert.deepEqual(opened.map(row => [row.uid, row.count]), enabled ? [['1', 2]] : []);
+    }
+});
+
+test('牧场每日按等级优先抚摸、保留同级次序并过滤本账号黑名单', async () => {
+    const h = harness();
+    Object.assign(h.auto, { ranch_friend_enabled: true, ranch_stroke: true });
+    h.roster.push({ gid: 1 }, { gid: 2, bigFarmLevel: 60 }, { gid: 3, bigFarmLevel: 60 },
+        { gid: 4, bigFarmLevel: 70 }, { gid: 5, bigFarmLevel: 90 });
+    h.blacklist.push(5);
+    await h.routine.run();
+    assert.deepEqual(h.visits, [4, 2, 3]);
+    h.clock.now += 86400000;
+    await h.routine.run();
+    assert.deepEqual(h.visits, [4, 2, 3, 4, 2, 3]);
 });
