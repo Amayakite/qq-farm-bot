@@ -3,7 +3,7 @@ import type { Charge, Limit } from '../automation-budget';
 import { isMarketCurrencyEnabled, MARKET_CURRENCY } from '../../config/ranch-automation';
 import { automationBudget, overBudget } from '../automation-budget';
 
-const { canMap, quantity } = require('./model');
+const { canMap, itemMap, quantity } = require('./model');
 const { getServerTimeSec } = require('../../utils/utils');
 const { balance } = require('./state');
 const { forCurrentAccount } = require('./operation-state');
@@ -62,6 +62,23 @@ export function feedAllowance(auto: Settings, bucket: number, stock: bigint, bud
     return { seconds: spendable(stock, keep, daily, budget), limited: keep > 0n || daily.limit > 0n };
 }
 
+// 服务端实际容量可能低于静态表。只在同一账号、同一桶、余量未下降时暂缓重试。
+const fullBuckets = new Map<string, { seconds: number; retryAt: number }>();
+
+function bucketState(raw: any, organic: boolean) {
+    const id = organic ? 7004 : 7003;
+    const seconds = Number(balance(raw.bag, id).total);
+    return { key: `${process.env.FARM_ACCOUNT_ID}:${id}`, seconds, capacity: Number(itemMap.get(id)?.max_count) };
+}
+
+export function rememberFullBucket(raw: any, uid: string, now = getServerTimeSec()) {
+    const row = raw.bag.physical_items.find((item: any) => quantity(item.uid) === uid);
+    const can = canMap.get(Number(row?.id));
+    if (!can) return;
+    const { key, seconds } = bucketState(raw, can.feed_type === '有机罐头');
+    fullBuckets.set(key, { seconds, retryAt: now + 1800 });
+}
+
 export function refillCount(auto: Settings, raw: any, uid: string, budget: Budget = automationBudget(), now = getServerTimeSec()): number {
     const items = raw.bag.physical_items;
     const selected = items.find((row: any) => quantity(row.uid) === uid);
@@ -69,6 +86,12 @@ export function refillCount(auto: Settings, raw: any, uid: string, budget: Budge
     if (!auto.ranch_fill_cans || !can) return 0;
     const organic = can.feed_type === '有机罐头';
     if ((organic ? auto.ranch_fill_organic : auto.ranch_fill_normal) === false) return 0;
+    const { key, seconds, capacity } = bucketState(raw, organic);
+    const full = fullBuckets.get(key);
+    if (full && full.retryAt > now && seconds >= full.seconds) return 0;
+    fullBuckets.delete(key);
+    const room = capacity > 0 ? Math.floor((capacity - seconds) / can.speed_up_secs) : Infinity;
+    if (room < 1) return 0;
     const usable = items.filter((row: any) => canMap.get(Number(row.id))?.feed_type === can.feed_type && !row.is_locked
         && (!Number(row.expire_time) || Number(row.expire_time) > now));
     if (!usable.includes(selected)) return 0;
@@ -85,7 +108,7 @@ export function refillCount(auto: Settings, raw: any, uid: string, budget: Budge
         stock.set(id, net);
     }
     const { keep, daily } = canLimits(auto, organic, true);
-    return Math.min(2147483647, Number(selected.count), Number(stock.get(Number(selected.id))), Number(spendable(total, keep, daily, budget)));
+    return Math.min(room, 2147483647, Number(selected.count), Number(stock.get(Number(selected.id))), Number(spendable(total, keep, daily, budget)));
 }
 
 // 只有巡查能传入 auto，面板的手动报价不受自动上限影响。再次使用实际写入前的库存核对。

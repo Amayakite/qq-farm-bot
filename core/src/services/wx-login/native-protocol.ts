@@ -128,9 +128,7 @@ function parseManual(body: Buffer, temp: any) {
     const bodyFields = pbf(requiredField(manual, 3, 'ManualAuthResponse field 3'));
     if (!Buffer.isBuffer(bodyFields.get(2))) {
         const code = bodyFields.get(4);
-        const message = bodyFields.get(5);
-        const detail = Buffer.isBuffer(message) ? message.toString('utf8') : 'unknown error';
-        throw new Error(`ManualAuth rejected: code=${typeof code === 'bigint' ? code : 'unknown'} message=${detail}`);
+        throw new Error(`ManualAuth rejected: code=${typeof code === 'bigint' ? code : 'unknown'}`);
     }
     const sessionFields = pbf(requiredField(bodyFields, 2, 'ManualAuthResponse session block'));
     const identityFields = pbf(requiredField(bodyFields, 3, 'ManualAuthResponse identity block'));

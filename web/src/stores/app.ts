@@ -1,9 +1,12 @@
+import type { ThemeMode } from '@/utils/personal-theme'
 import { usePreferredDark, useStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
+import { useUserStore } from '@/stores/user'
 import { DEFAULT_BRAND_COLOR, deriveBrandPalette, normalizeHex } from '@/utils/brand-color'
+import { PERSONAL_PRESETS, resolveMode, themeScope } from '@/utils/personal-theme'
 
-export type ThemeMode = 'system' | 'light' | 'dark'
+export type { ThemeMode } from '@/utils/personal-theme'
 
 export const useAppStore = defineStore('app', () => {
   const sidebarOpen = ref(false)
@@ -11,16 +14,22 @@ export const useAppStore = defineStore('app', () => {
   const activityDetailOpen = ref(false)
   const spaceSwitching = ref(false)
   const sidebarCollapsed = useStorage('sidebar_collapsed', false)
-  // 默认跟随系统；index.html 中的内联脚本在首屏渲染前读取同一个键，避免闪烁。
-  const themeMode = useStorage<ThemeMode>('theme_mode', 'system')
-  // 品牌色由 owner 统一配置，缓存到本地用于首屏和无网启动。
-  const brandColor = useStorage('brand_color', DEFAULT_BRAND_COLOR)
+  // 个人偏好按面板身份保存，切换托管的游戏账号时保持一致。
+  const user = useUserStore()
+  const scope = computed(() => themeScope(user.isLoggedIn ? user.userInfo : null))
+  const legacyMode = useStorage('theme_mode', 'system', undefined, { writeDefaults: false, flush: 'sync' })
+  const mode = useStorage(computed(() => `theme_mode:${scope.value}`), resolveMode(legacyMode.value), undefined, { writeDefaults: false, flush: 'sync' })
+  const themeMode = computed(() => resolveMode(mode.value))
+  const preset = useStorage(computed(() => `theme_preset:${scope.value}`), '', undefined, { writeDefaults: false, flush: 'sync' })
+  const personalPreset = computed(() => PERSONAL_PRESETS.find(entry => entry.id === preset.value))
+  const siteBrandColor = useStorage('brand_color', DEFAULT_BRAND_COLOR)
+  const brandColor = computed(() => personalPreset.value?.color || siteBrandColor.value)
   const brandPreset = useStorage('brand_preset', 'ocean')
   const preferredDark = usePreferredDark()
   const isDark = computed(() => themeMode.value === 'dark' || (themeMode.value === 'system' && preferredDark.value))
 
   function applyBrand(color: unknown, preset?: unknown) {
-    brandColor.value = normalizeHex(color)
+    siteBrandColor.value = normalizeHex(color)
     if (preset)
       brandPreset.value = String(preset)
   }
@@ -56,8 +65,12 @@ export const useAppStore = defineStore('app', () => {
     applyPaletteToDocument()
   })
 
-  function setThemeMode(mode: ThemeMode) {
-    themeMode.value = mode
+  function setThemeMode(value: ThemeMode) {
+    mode.value = value
+  }
+
+  function setPersonalPreset(id: string) {
+    preset.value = PERSONAL_PRESETS.find(entry => entry.id === id)?.id || ''
   }
 
   function toggleSidebar() {
@@ -80,6 +93,9 @@ export const useAppStore = defineStore('app', () => {
     themeMode,
     isDark,
     brandColor,
+    siteBrandColor,
+    personalPreset,
+    setPersonalPreset,
     brandPreset,
     applyBrand,
     applyPaletteToDocument,

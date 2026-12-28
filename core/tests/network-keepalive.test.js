@@ -64,12 +64,16 @@ test('heartbeat request body reproduces the official capture byte for byte', asy
 });
 
 test('default client version has a release timestamp', () => {
-    assert.equal(DEFAULT_CLIENT_VERSION, '1.18.1.20_20261210');
-    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1797156300000);
+    assert.equal(DEFAULT_CLIENT_VERSION, '1.19.0.2_20261228');
+    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1798397400000);
 });
 
 test('newer timestamp wins when resolving the client version', () => {
-    const older = DEFAULT_CLIENT_VERSION_UPDATED_AT - 1;
+    const older = 1797156300000;
+    for (const platform of ['qq', 'wx']) {
+        assert.equal(resolveClientVersion('1.18.1.20_20261210', older, platform).clientVersion, '1.19.0.2_20261228');
+        assert.equal(resolveClientVersion('custom', older + 1, platform).clientVersion, 'custom');
+    }
     const newer = DEFAULT_CLIENT_VERSION_UPDATED_AT + 1;
     assert.deepEqual(resolveClientVersion('stored-without-time', undefined), {
         clientVersion: DEFAULT_CLIENT_VERSION,
@@ -174,4 +178,11 @@ test('undispatchable requests are reported once per throttle window', () => {
     assert.equal(shouldLogRequestPressure(queue, 20000, 0), true);
     assert.equal(shouldLogRequestPressure(queue, 20000, 20000 - REQUEST_PRESSURE_LOG_INTERVAL_MS), true);
     assert.equal(shouldLogRequestPressure(queue, 20000, 20001 - REQUEST_PRESSURE_LOG_INTERVAL_MS), false);
+});
+
+test('busy heartbeat grace is bounded', () => {
+    assert.equal(shouldTerminateForHeartbeat(3, 31000, true), false);
+    assert.equal(shouldTerminateForHeartbeat(6, 90000, true), false);
+    assert.equal(shouldTerminateForHeartbeat(6, 90001, true), true);
+    assert.equal(shouldTerminateForHeartbeat(5, 180001, true), true);
 });

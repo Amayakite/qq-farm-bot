@@ -24,11 +24,11 @@ function setup(t, catalog) {
 }
 
 // 从模板取得卡片和弹窗的事件处理函数，直接传 store.mall.goods[0] 会绕开卡片转换。
-async function renderPanel(store, props) {
+async function renderPanel(store, props, query = {}) {
   let buy, confirm
   const empty = () => null
   const panel = loadComponent('components/commerce/MallCatalogPanel', {
-    'vue-router': { useRoute: () => ({ query: {} }) },
+    'vue-router': { useRoute: () => ({ query }) },
     'naive-ui/es/button': {
       NButton(props, { slots }) {
         if (slots.default().some(node => ['购买', '领取'].includes(node.children?.trim())))
@@ -97,3 +97,17 @@ test('刷新目录后不能拿同 ID 的旧商品下单', async (t) => {
   assert.equal(await store.purchaseMall('a', oldOffer, 1), false)
   assert.equal(requests.length, 0)
 })
+
+for (const [category, id] of [['pet', 90004], ['fertilizer', 80011]]) {
+  test(`${category} 分类在奖励名称缺失时按道具编号筛选并保留购买校验`, async (t) => {
+    const offer = { ...goods, name: '礼包', rewards: [{ id, name: '', count: 2 }] }
+    const other = { ...offer, id: 13, rewards: [{ id: 80021, name: '罐头', count: 1 }] }
+    const { store, requests } = setup(t, { slotType: 1, currencies: [], goods: [offer, other] })
+    await store.fetchMall('a')
+    const { buy, confirm } = await renderPanel(store, { slotType: 1 }, { category })
+    buy()
+    await confirm(1)
+    assert.equal(requests[0].body.goodsId, 12)
+    assert.deepEqual(requests[0].body.expectedPrice.rewards, [{ id, count: 2 }])
+  })
+}

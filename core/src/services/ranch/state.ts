@@ -145,7 +145,7 @@ function snapshot(raw: any): any {
     return {
         unlocked: true, sceneId: 2, serverTime: getServerTimeSec() * 1000, ...info,
         currencies: [1007, 1002, 1005, 1008, 7002].map(id => ({ ...itemDto({ id, count: balance(raw.bag, id).total }), locked: balance(raw.bag, id).locked })),
-        buckets: [7003, 7004].map(id => ({ id, seconds: balance(raw.bag, id).total })),
+        buckets: [7003, 7004].map(id => ({ id, seconds: balance(raw.bag, id).total, capacity: itemMap.get(id)?.max_count })),
         grass: balance(raw.bag, 7001).total,
         hourglassSeconds: balance(raw.bag, 1006).total,
         facilities: raw.cells.facilities.filter((facility: any) => [6, 7, 8, 10].includes(facility.module_type)).map((facility: any) => facilityDto(facility, info.level)),

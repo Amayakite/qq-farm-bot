@@ -21,6 +21,7 @@ const { runExclusiveAutomationTask } = require('../services/automation-lock');
 const ranchAutomation = require('../services/ranch/automation');
 const illustratedAutomation = require('../services/illustrated-automation');
 const { isRanchMarketEnabled, isMarketCurrencyEnabled } = require('../config/ranch-automation');
+const { getDailyStaggerUntilMs, getDailyStaggerOffsetMs, formatStaggerDuration } = require('../services/daily-stagger');
 const { createScheduler, getSchedulerRegistrySnapshot } = require('../services/scheduler');
 const { checkDailyShareStatus, getShareDailyState } = require('../services/share');
 const { refreshActivityWindows } = require('../services/activity-windows');
@@ -141,13 +142,40 @@ let ranchRoutineQueued = false;
 let initialFarmCheckDone = false;
 let initialFriendCheckDone = false;
 let ranchDeferredUntil = 0;
+let lastDailyStaggerNoticeDate = '';
+
+/**
+ * 每日零点错峰：按账号固定延迟当天自动任务，避免全部账号在 00:00 同时恢复
+ * 好友/牧场互动和每日礼包领取，把单条长连接打出几分钟的请求峰值。
+ */
+function dailyStaggerUntilMs(nowMs: number = Date.now()): number {
+    return getDailyStaggerUntilMs(process.env.FARM_ACCOUNT_ID || '', nowMs);
+}
+
+function isDailyStaggerActive(nowMs: number = Date.now()): boolean {
+    return dailyStaggerUntilMs(nowMs) > nowMs;
+}
+
+function logDailyStaggerOnce(reason: string, nowMs: number = Date.now()): void {
+    const today = getSystemDateKey(nowMs);
+    if (lastDailyStaggerNoticeDate === today) return;
+    lastDailyStaggerNoticeDate = today;
+    const offsetMs = getDailyStaggerOffsetMs(process.env.FARM_ACCOUNT_ID || '');
+    if (offsetMs <= 0) return;
+    log('系统', `每日错峰：本账号新一天任务延后 ${formatStaggerDuration(offsetMs)} 执行，当前先跳过${reason}`, {
+        module: 'system',
+        event: '每日任务错峰',
+        result: 'defer',
+        delayMs: offsetMs,
+    });
+}
 
 function ranchNextRunAt(): number {
     // 首轮农场和好友巡查先完成；长好友轮次的访问间隔也不插入场景切换。
     if (!unifiedSchedulerRunning || ranchRoutineQueued || farmTaskRunning || friendTaskRunning
         || !initialFarmCheckDone || !initialFriendCheckDone) return Infinity;
     const state = ranchAutomation.getRoutineState();
-    return Math.max(state.nextCheckAt, ranchDeferredUntil);
+    return Math.max(state.nextCheckAt, ranchDeferredUntil, dailyStaggerUntilMs());
 }
 
 function wakeRanchMarketExchange({ id }: { id: 7002 | 1008 | 1007 }): void {
@@ -235,11 +263,17 @@ function stopDailyRoutineTimer(): void {
 
 function startDailyRoutineTimer(runImmediately: boolean = true): void {
     stopDailyRoutineTimer();
-    lastDailyRunDate = getSystemDateKey();
+    const deferLoginDaily = runImmediately && isDailyStaggerActive();
+    lastDailyRunDate = deferLoginDaily ? '' : getSystemDateKey();
     // 登录时检查日常任务，邮箱仍遵守配置的领取时间。
-    if (runImmediately) runExclusiveAutomationTask('daily_routines', () => runDailyRoutines(true)).catch(() => null);
+    if (runImmediately && !deferLoginDaily) runExclusiveAutomationTask('daily_routines', () => runDailyRoutines(true)).catch(() => null);
     workerScheduler.setIntervalTask('daily_routine_interval', 30 * 1000, () => {
         if (!loginReady) return;
+        const now = Date.now();
+        if (isDailyStaggerActive(now)) {
+            logDailyStaggerOnce('每日礼包与日常任务', now);
+            return;
+        }
         queueIllustratedRoutine();
         const today = getSystemDateKey();
         if (today === lastDailyRunDate) {
@@ -378,6 +412,7 @@ async function runFarmTick(auto: any): Promise<void> {
         // 自己农场的定时任务统一挂在 farm 班次：优先级高于好友任务，低于用户前台操作。
         await runWithRequestClass('farm', async () => {
             if (auto.farm) await checkFarm();
+            if (isDailyStaggerActive()) return;
             if (auto.task) await checkAndClaimTasks();
             if (auto.email !== false) await openCharitySettlementGiftPacksSilently();
             if (auto.fertilizer_gift) await openFertilizerGiftPacksSilently();
@@ -404,6 +439,16 @@ async function runFriendTick(auto: any): Promise<void> {
     if (!auto.friend) {
         nextFriendRunAt = Date.now() + friendMs;
         initialFriendCheckDone = true;
+        return;
+    }
+
+    // 零点后按账号错峰启动好友巡查，避免所有账号同时恢复满额帮助/捣乱把网关打满。
+    const now = Date.now();
+    const staggerUntil = dailyStaggerUntilMs(now);
+    if (staggerUntil > now) {
+        nextFriendRunAt = Math.max(nextFriendRunAt, staggerUntil);
+        initialFriendCheckDone = true;
+        logDailyStaggerOnce('好友巡查', now);
         return;
     }
 
@@ -1513,6 +1558,7 @@ function syncStatus(force: boolean = false): void {
     fullStats.levelForecast = require('../services/level-forecast').getLevelForecast(
         userState, expProgress, fullStats, fullStats.automation, farmQuiet,
     );
+    fullStats.farmRate = require('../services/level-forecast').getTheoreticalFarmRate(userState);
     fullStats.configRevision = appliedConfigRevision;
     const hash = JSON.stringify(fullStats);
     const now = Date.now();

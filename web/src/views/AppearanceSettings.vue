@@ -9,7 +9,7 @@ import { BRAND_PRESETS, DEFAULT_BRAND_COLOR, deriveBrandPalette, normalizeHex, p
 
 const appStore = useAppStore()
 const toast = useToastStore()
-const selected = ref(normalizeHex(appStore.brandColor))
+const selected = ref(normalizeHex(appStore.siteBrandColor))
 const customDraft = ref(selected.value)
 const saving = ref(false)
 const editing = ref(false)
@@ -54,7 +54,7 @@ async function save() {
     if (data?.ok) {
       appStore.applyBrand(data.data.brandColor, data.data.brandPreset)
       editing.value = false
-      toast.success('主题色已应用到所有用户')
+      toast.success('站点默认主题色已更新')
     }
     else {
       toast.error(getApiErrorMessage(data, '保存失败'))
@@ -68,7 +68,7 @@ async function save() {
   }
 }
 
-watch(() => appStore.brandColor, (color) => {
+watch(() => appStore.siteBrandColor, (color) => {
   if (!editing.value) {
     selected.value = normalizeHex(color)
     customDraft.value = selected.value
@@ -81,7 +81,7 @@ watch(() => appStore.brandColor, (color) => {
   <div class="appearance-page space-y-4">
     <div>
       <p class="text-xs text-gray-500 dark:text-gray-400">
-        品牌色会应用到所有用户的面板、按钮、链接和强调色；明暗模式仍由每个用户自己选择。
+        这里设置站点默认配色。用户可在主题菜单选择个人配色和明暗模式，个人选择优先。
       </p>
     </div>
 
@@ -146,7 +146,7 @@ watch(() => appStore.brandColor, (color) => {
             恢复默认
           </BaseButton>
           <BaseButton variant="primary" size="sm" :loading="saving" :disabled="invalidColor" @click="save">
-            应用到所有用户
+            设为站点默认
           </BaseButton>
         </div>
       </section>

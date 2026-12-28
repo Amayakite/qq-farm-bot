@@ -20,7 +20,7 @@ const { currentAccountId } = storeToRefs(accountStore)
 const { activity, loading, error, pending, memoryLoaded, memoryLoading, memoryError, loadedAccountId } = storeToRefs(travelStore)
 
 /** 接受邀请后待出发的同游伙伴：服务端没有独立的「接受」接口，出发时把 uid + 邀请码一起带上即可。 */
-const companion = ref<{ uid: string, inviteCode: string, nickname: string } | null>(null)
+const companion = ref<{ uid: string, trip: number, inviteCode: string, nickname: string } | null>(null)
 
 defineEmits<{ pass: [] }>()
 
@@ -140,7 +140,7 @@ function reloadCollections() {
   void collectionsStore.fetch(accountId())
 }
 
-function place(input: { foodId: string, foodCount?: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }) {
+function place(input: { foodId: string, foodCount?: number, toyId: string, dogId: string, companionUid?: string, companionTrip?: number, inviteCode?: string }) {
   travelStore.place(accountId(), input).then((result) => {
     if (result)
       companion.value = null
@@ -152,7 +152,7 @@ function place(input: { foodId: string, foodCount?: number, toyId: string, dogId
  * 仍可对空闲狗 DeployDog），所以只有当选中的出游狗就是看家那只时才需要
  * WithdrawDog → PlaceItem；否则直接出发，别把用户正在看家的狗收掉。
  */
-async function recallAndPlace(input: { foodId: string, foodCount?: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }) {
+async function recallAndPlace(input: { foodId: string, foodCount?: number, toyId: string, dogId: string, companionUid?: string, companionTrip?: number, inviteCode?: string }) {
   const id = accountId()
   const guardId = String(activity.value?.guardDogId || '')
   if (guardId && guardId === String(input.dogId)) {
@@ -230,7 +230,7 @@ function markCardsRead(ids: string[]) {
 function claimBookProgress(target: number) {
   travelStore.claimBookProgress(accountId(), target)
 }
-function joinPartner(partner: { uid: string, inviteCode: string, nickname: string }) {
+function joinPartner(partner: { uid: string, trip: number, inviteCode: string, nickname: string }) {
   companion.value = partner
   activeTab.value = 'trip'
 }

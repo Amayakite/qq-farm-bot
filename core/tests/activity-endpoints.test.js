@@ -115,10 +115,11 @@ test('旅行集卡操作按业务签名透传，保留大整数 ID，忽略账�
     }
     const holders = await send('get', 'travel/card/holders', { query: { cardId: '11' }, body: { cardId: '22' } });
     assert.deepEqual(holders.body.data.received, ['11']);
-    const place = await send('post', 'travel/place', { body: { ...body, companionUid: uid } });
+    const place = await send('post', 'travel/place', { body: { ...body, companionUid: uid, companionTrip: 7 } });
     const [slot, item] = place.body.data.received;
     assert.equal(slot, undefined);
     assert.equal(item.companionUid, uid);
+    assert.equal(item.companionTrip, 7);
     assert.equal(Object.hasOwn(item, 'accountId'), false);
 });
 

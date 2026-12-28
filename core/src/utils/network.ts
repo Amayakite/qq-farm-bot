@@ -1111,6 +1111,8 @@ function startHeartbeat(context: ConnectionContext): void {
     networkScheduler.clear('heartbeat_interval');
     const heartbeat = { attempts: 0, replies: 0, failures: 0 };
     context.heartbeat = heartbeat;
+    let busyDuringMisses = false;
+    const congested = () => pendingCallbacks.size >= 2 && oldestPendingAgeMs() >= 3000;
     lastHeartbeatMono = performance.now();
     lastInboundMono = performance.now();
     heartbeatMissCount = 0;
@@ -1119,6 +1121,7 @@ function startHeartbeat(context: ConnectionContext): void {
         if (!isCurrentConnection(context) || context.phase !== 'online' || !userState.gid) return;
 
         const body = buildHeartbeatBody(userState.gid, context.clientVersion);
+        const busyAtSend = congested();
         heartbeat.attempts += 1;
         try {
             const { body: replyBody } = await sendMsgAsync(
@@ -1128,6 +1131,7 @@ function startHeartbeat(context: ConnectionContext): void {
                 { timeoutMs: HEARTBEAT_REQUEST_TIMEOUT, priority: 'high', criticalLane: 'heartbeat' },
             );
             if (!isCurrentConnection(context)) return;
+            busyDuringMisses = false;
             heartbeat.replies += 1;
             networkEvents.emit('sessionTelemetry');
             lastHeartbeatMono = performance.now();
@@ -1138,6 +1142,7 @@ function startHeartbeat(context: ConnectionContext): void {
             } catch {}
         } catch {
             if (!isCurrentConnection(context)) return;
+            busyDuringMisses ||= busyAtSend || congested();
             heartbeat.failures += 1;
             heartbeatMissCount += 1;
             const now = performance.now();
@@ -1145,11 +1150,11 @@ function startHeartbeat(context: ConnectionContext): void {
             const heartbeatSilenceMs = Math.max(0, now - lastHeartbeatMono);
             logWarn(
                 '心跳',
-                `心跳未响应 (miss=${heartbeatMissCount}/${MAX_HEARTBEAT_MISSES}, `
+                `心跳未响应 (miss=${heartbeatMissCount}/${busyDuringMisses ? 6 : MAX_HEARTBEAT_MISSES}, `
                 + `heartbeat=${Math.round(heartbeatSilenceMs / 1000)}s, inbound=${Math.round(inboundSilenceMs / 1000)}s, `
                 + `pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()})`,
             );
-            if (!shouldTerminateForHeartbeat(heartbeatMissCount, inboundSilenceMs)) return;
+            if (!shouldTerminateForHeartbeat(heartbeatMissCount, inboundSilenceMs, busyDuringMisses)) return;
 
             log('心跳', '连续心跳超时且连接无入站数据，账号将停止运行...');
             finalizeConnection(context, {

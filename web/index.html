@@ -9,7 +9,9 @@
       // 首屏前应用主题，避免先白后黑的闪烁；与 stores/app.ts 使用同一个 theme_mode。
       (function () {
         try {
-          var raw = localStorage.getItem('theme_mode') || 'system'
+          var user = localStorage.getItem('admin_token') && JSON.parse(localStorage.getItem('user_info') || 'null')
+          var scope = user && (user.id || user.username) ? user.role + ':' + (user.id ? 'id' : 'name') + ':' + (user.id || user.username) : 'guest'
+          var raw = localStorage.getItem('theme_mode:' + scope) || localStorage.getItem('theme_mode') || 'system'
           var mode = raw.replace(/"/g, '')
           var dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
           if (dark) document.documentElement.classList.add('dark')

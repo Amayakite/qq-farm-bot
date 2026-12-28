@@ -644,14 +644,15 @@ function createTravelService(deps: any) {
             nickname: String(row?.nickname || ''),
             avatar: String(row?.avatar || ''),
             level: 0,
-            state: num(row?.state) || 0,
+            trip: num(row?.state),
+            state: num(row?.field_8),
             durationSec: num(row?.duration_sec) || 0,
             durationMin: num(row?.duration_min) || 0,
             inviteCode: String(row?.invite_code || ''),
             beginTime: 0,
             endTime: 0,
-            elapsedSec: 0,
-            remainingSec: 0,
+            elapsedSec: num(row?.field_6),
+            remainingSec: Math.max(0, num(row?.duration_sec) - num(row?.field_6)),
             invitedAt: now,
             gifts: [],
         };
@@ -973,13 +974,13 @@ function createTravelService(deps: any) {
      * 玩具是可选行囊位：自动化在「玩具库存全为 0」时不带玩具出发，
      * 所以这里允许 toyId 为空串 / 0 / null，空值时请求里直接省略 toy 子消息。
      */
-    function normalizePlaceInput(input: any) {
+    function normalizePlaceInput(input: any, guest: boolean) {
         const foodId = str(input?.foodId) || DEFAULT_FOOD_ID;
         const rawToy = input?.toyId == null ? '' : str(input.toyId);
         const toyId = rawToy === '0' ? '' : rawToy;
         const dogId = str(input?.dogId) || DEFAULT_DOG_ID;
-        if (!foodById.has(foodId)) fail('食物不存在', 'TRAVEL_INPUT_INVALID');
-        if (toyId && !toyById.has(toyId)) fail('玩具不存在', 'TRAVEL_INPUT_INVALID');
+        if (!guest && !foodById.has(foodId)) fail('食物不存在', 'TRAVEL_INPUT_INVALID');
+        if (!guest && toyId && !toyById.has(toyId)) fail('玩具不存在', 'TRAVEL_INPUT_INVALID');
         if (!dogById.has(dogId)) fail('宠物犬不存在', 'TRAVEL_INPUT_INVALID');
         return {
             foodId,
@@ -991,26 +992,29 @@ function createTravelService(deps: any) {
     }
 
     async function placeItem(input: any) {
-        const picking = normalizePlaceInput(input);
         // 守护中的狗不能出游：界面会先调 WithdrawDog 收回（DogService），
         // 这里不再额外读一次 DogInfo，避免每次出发多一发 RPC。
-        // 同游出发：field 4/5/6 分别是邀请人 uid、标志位 1、邀请码（2026-12-11 实测 68B 报文）。
+        // 同游出发：field 4/5/6 分别是邀请人 uid、对方行程号、邀请码。
         // 注意 str(undefined) 会给出 '0'，这里必须显式判空，否则单人出发会被当成 uid 非法。
         const rawCompanion = input?.companionUid == null ? '' : String(input.companionUid).trim();
         const companionUid = rawCompanion === '0' ? '' : rawCompanion;
-        const inviteCode = companionUid ? String(input?.inviteCode || '') : '';
+        const inviteCode = companionUid ? String(input?.inviteCode || '').trim() : '';
         if (companionUid && !travelUid(companionUid))
             fail('同游好友 uid 无效', 'TRAVEL_INPUT_INVALID');
         if (companionUid && !inviteCode)
             fail('同游出发缺少邀请码', 'TRAVEL_INPUT_INVALID');
+        const companionTrip = companionUid ? Number(input?.companionTrip) : 0;
+        if (companionUid && (!Number.isSafeInteger(companionTrip) || companionTrip <= 0))
+            fail('同游出发缺少行程号或行程号无效', 'TRAVEL_INPUT_INVALID');
+        const picking = normalizePlaceInput(input, !!companionUid);
         // 出发请求体：1049003 兜底时要用同一份行囊原样重发，所以单独抽出来。
         const sendPlace = () => rpc('PlaceItem', 'TravelPlaceItemRequest', 'TravelPlaceItemReply', {
-            food: { id: picking.foodId, count: picking.foodCount },
+            food: companionUid ? undefined : { id: picking.foodId, count: picking.foodCount },
             // 没玩具就不发这个子消息：proto3 会省略 undefined，服务端按空行囊位处理。
-            toy: picking.toyId ? { id: picking.toyId, count: picking.toyCount } : undefined,
+            toy: !companionUid && picking.toyId ? { id: picking.toyId, count: picking.toyCount } : undefined,
             dog_id: picking.dogId,
             companion_uid: companionUid || 0,
-            companion_flag: companionUid ? 1 : 0,
+            companion_flag: companionTrip,
             invite_code: companionUid ? inviteCode : '',
         });
         return serializeMutation(async () => {

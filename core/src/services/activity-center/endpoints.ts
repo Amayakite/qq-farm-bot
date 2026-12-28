@@ -34,8 +34,8 @@ const routes = {
     getTravelDiaries: panelRead('travel/diaries'),
     getTravelPass: panelRead('travel/pass'),
     claimTravelPass: post('travel/pass/claim'),
-    placeTravelItem: travelWrite('place', ({ foodId, foodCount, toyId, toyCount, dogId, companionUid, inviteCode }) =>
-        [{ foodId, foodCount, toyId, toyCount, dogId, companionUid, inviteCode }]),
+    placeTravelItem: travelWrite('place', ({ foodId, foodCount, toyId, toyCount, dogId, companionUid, companionTrip, inviteCode }) =>
+        [{ foodId, foodCount, toyId, toyCount, dogId, companionUid, companionTrip, inviteCode }]),
     sendTravelInvite: travelWrite('invite/send', input => [input.uid]),
     claimTravelInitialItem: post('travel/initial/claim'),
     claimTravelLetter: post('travel/letter/claim'),

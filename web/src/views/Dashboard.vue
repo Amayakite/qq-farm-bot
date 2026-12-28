@@ -372,6 +372,10 @@ useIntervalFn(updateCountdowns, 1000)
 
         <div class="ov-account__foot">
           <span>本次经验/时 <b>{{ expRate }}</b></span>
+          <span v-if="isOnline && status?.farmRate?.available && status.farmRate.plantedCount" title="按当前作物和土地加成估算，金币已扣除种子成本">
+            理论每小时 · 经验 {{ Math.floor(status.farmRate.expPerHour) }} · 净金币 {{ Math.floor(status.farmRate.netProfitPerHour).toLocaleString() }}
+            <small v-if="status.farmRate.missingAnalyticsCount || status.farmRate.unknownBuffCount">（部分数据缺失）</small>
+          </span>
           <LevelForecast v-if="isOnline" class="ov-forecast" :forecast="status?.levelForecast" />
         </div>
       </section>

@@ -7,7 +7,7 @@ const props = defineProps<{
   activity: TravelActivityDto | null
   pending?: Record<string, boolean>
   /** 接受邀请后待出发的同游伙伴，出发时原样带给服务端 */
-  companion?: { uid: string, inviteCode: string, nickname: string } | null
+  companion?: { uid: string, trip: number, inviteCode: string, nickname: string } | null
   /** 当前账号头像/昵称：旅行中要与同行好友一起展示，区分单人和结伴 */
   selfAvatar?: string
   selfName?: string
@@ -17,9 +17,9 @@ const props = defineProps<{
   section?: 'main' | 'coop'
 }>()
 const emit = defineEmits<{
-  'place': [{ foodId: string, foodCount: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }]
+  'place': [{ foodId: string, foodCount: number, toyId: string, dogId: string, companionUid?: string, companionTrip?: number, inviteCode?: string }]
   /** 先收回看家的狗再出发（守护与旅行互斥） */
-  'recall-place': [{ foodId: string, foodCount: number, toyId: string, dogId: string, companionUid?: string, inviteCode?: string }]
+  'recall-place': [{ foodId: string, foodCount: number, toyId: string, dogId: string, companionUid?: string, companionTrip?: number, inviteCode?: string }]
   'withdraw-dog': []
   'deploy-dog': [string]
   'claim-letter': []
@@ -29,7 +29,7 @@ const emit = defineEmits<{
   'buy-food': [{ goodsId: string, count: number }]
   'invite': [uid: string]
   'initial': []
-  'join': [{ uid: string, inviteCode: string, nickname: string }]
+  'join': [{ uid: string, trip: number, inviteCode: string, nickname: string }]
   'unjoin': []
 }>()
 
@@ -85,6 +85,8 @@ const crewLabel = computed(() => isCoop.value ? '同行中' : '旅行中')
 
 /** 未出行时「宠物」栏显示当前选中的那只，出行中显示真正在路上的那只 */
 const selectedDogName = computed(() => dogs.value.find(dog => dog.id === dogId.value)?.name || '—')
+/** 结伴出发（受邀方）：后端帧省略 food/toy 行囊位，只要求选一只狗，不强制食物。 */
+const joined = computed(() => !!props.companion?.uid)
 const factsDogName = computed(() => {
   if (running.value || settlePending.value)
     return runningDogName.value
@@ -160,7 +162,7 @@ const heroSubtitle = computed(() => {
     return `还需 ${durationText(restLeft(restingDog.value))} 恢复，结束后可再次出发`
   if (guardDog.value)
     return '守护中，先收回才能安排旅行'
-  return '选好食物和玩具就能出发'
+  return joined.value ? '结伴同行，选好狗狗即可出发' : '选好食物和玩具就能出发'
 })
 
 /** 用户手动选过玩具（含取消）后就不再自动覆盖，尊重用户「不带玩具」的选择。
@@ -529,18 +531,20 @@ const recallAsk = ref(false)
 
 function placePayload() {
   return {
-    foodId: foodId.value,
-    foodCount: foodCount.value,
-    toyId: toyId.value,
+    foodId: joined.value ? '' : foodId.value,
+    foodCount: joined.value ? 0 : foodCount.value,
+    toyId: joined.value ? '' : toyId.value,
     dogId: dogId.value,
     companionUid: props.companion?.uid,
+    companionTrip: props.companion?.trip,
     inviteCode: props.companion?.inviteCode,
   }
 }
 
 function submitPlace() {
   // 玩具是可选行囊位：没库存时允许不带玩具出发（与自动化的选法一致）
-  if (!foodId.value || !dogId.value || running.value || settlePending.value)
+  // 结伴受邀方省略行囊：只要求狗，单人出发才校验食物。
+  if ((!joined.value && !foodId.value) || !dogId.value || running.value || settlePending.value)
     return
   // 守护与旅行只对**同一只狗**互斥（抓包「看护和收回.har」：另一只狗在旅行时
   // 仍可对空闲狗 DeployDog）。所以只有选中的正好是看家那只时才需要先收回；
@@ -731,7 +735,7 @@ function submitInvite() {
     <section v-if="section !== 'coop'" class="picker">
       <header class="picker__head">
         <h3>准备出发</h3>
-        <span>食物决定去向，玩具影响事件</span>
+        <span>{{ joined ? '结伴同行，只带狗狗即可' : '食物决定去向，玩具影响事件' }}</span>
       </header>
 
       <div v-if="companion" class="coop">
@@ -743,7 +747,7 @@ function submitInvite() {
       </div>
 
       <div class="picker__grid">
-      <div class="field">
+      <div v-if="!joined" class="field">
         <div class="field__head">
           <span class="field__title">食物<em>必选</em></span>
           <span class="field__hint">可带多份，时长按份数叠加</span>
@@ -812,7 +816,7 @@ function submitInvite() {
         </div>
       </div>
 
-      <div class="field">
+      <div v-if="!joined" class="field">
         <div class="field__head">
           <span class="field__title">玩具<em>可选</em></span>
           <span class="field__hint">只带 1 个，影响事件概率</span>
@@ -926,19 +930,19 @@ function submitInvite() {
 
       <div class="picker__foot">
         <div class="picker__summary">
-          <template v-if="selectedFood && selectedDogName !== '—'">
-            <em class="picker__chip">{{ selectedFood.name }} ×{{ foodCount }}</em>
-            <em v-if="selectedToy" class="picker__chip">{{ selectedToy.name }}</em>
-            <em v-else class="picker__chip picker__chip--muted">不带玩具</em>
+          <template v-if="selectedDogName !== '—'">
+            <em v-if="!joined && selectedFood" class="picker__chip">{{ selectedFood.name }} ×{{ foodCount }}</em>
+            <em v-if="!joined && selectedToy" class="picker__chip">{{ selectedToy.name }}</em>
+            <em v-if="!joined && !selectedToy" class="picker__chip picker__chip--muted">不带玩具</em>
             <em class="picker__chip">{{ selectedDogName }}</em>
-            <em class="picker__chip picker__chip--time">{{ durationText(totalMinutes * 60) }}</em>
+            <em v-if="!joined" class="picker__chip picker__chip--time">{{ durationText(totalMinutes * 60) }}</em>
           </template>
-          <span v-else class="picker__summary-empty">选好食物和狗狗就能出发</span>
+          <span v-else class="picker__summary-empty">选好狗狗就能出发</span>
         </div>
         <button
           type="button"
           class="picker__go"
-          :disabled="running || settlePending || busy.place || !foodId || !dogId"
+          :disabled="running || settlePending || busy.place || !dogId || (!joined && !foodId)"
           @click="submitPlace"
         >
           {{ running ? `${runningDogName}旅途中，等待归家` : settlePending ? '先领取游历结算' : busy.place ? '出发中…' : '出发旅行' }}
@@ -984,8 +988,8 @@ function submitInvite() {
                 <button
                   type="button"
                   class="mini mini--primary"
-                  :disabled="!row.inviteCode || running"
-                  @click="emit('join', { uid: String(row.uid), inviteCode: row.inviteCode, nickname: row.nickname || String(row.uid) })"
+                  :disabled="!row.inviteCode || !row.trip || running"
+                  @click="emit('join', { uid: String(row.uid), trip: Number(row.trip), inviteCode: row.inviteCode, nickname: row.nickname || String(row.uid) })"
                 >
                   {{ running ? '行程中' : '去准备' }}
                 </button>

@@ -697,11 +697,11 @@ test('只开启邀请时检查同游窗口，同一次旅行不重复邀请、�
 });
 
 test('只在授权自动出游时结伴，邀请人和邀请码来自同一条指定好友消息', async () => {
-    const h = harness(baseState());
+    const h = harness(baseState({ foods: [], toys: [] }));
     const deps = {
         ...h.deps,
         getTravelInvites: async () => ({
-            received: [{ uid: '43', inviteCode: 'other' }, { uid: '42', inviteCode: 'selected' }],
+            received: [{ uid: '43', trip: 2, inviteCode: 'other' }, { uid: '42', trip: 7, inviteCode: 'selected' }],
         }),
     };
     const flags = { travel_auto_enabled: true, travel_auto_accept_invite: true, travel_auto_accept_uids: ['42'] };
@@ -712,6 +712,9 @@ test('只在授权自动出游时结伴，邀请人和邀请码来自同一条�
     assert.deepEqual(h.names(), ['place-item']);
     assert.equal(h.calls[0].value.companionUid, '42');
     assert.equal(h.calls[0].value.inviteCode, 'selected');
+    assert.equal(h.calls[0].value.companionTrip, 7);
+    assert.equal(h.calls[0].value.foodId, undefined);
+    assert.equal(h.calls[0].value.toyId, undefined);
 });
 
 test('按商店的真实 currencyId 限制自动购买，不能被不一致的币种文案覆盖', () => {

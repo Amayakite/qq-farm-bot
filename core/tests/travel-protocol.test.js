@@ -386,7 +386,7 @@ test('活动 DTO 汇总配置表：11 城、10 食物、5 玩具、40 张明信�
 
 const coop = fixture.coop;
 
-test('同游出发：PlaceItem 带邀请人 uid 与邀请码，报文与抓包 68B 逐字节一致', async () => {
+test('同游出发：只带狗、邀请人、真实行程号和邀请码', async () => {
     const types = await loadTypes();
     const { service, sent } = buildHarness(types, { PlaceItem: coop.replies.PlaceItem });
     const trip = await service.placeTravelItem(undefined, {
@@ -394,10 +394,16 @@ test('同游出发：PlaceItem 带邀请人 uid 与邀请码，报文与抓包 6
         toyId: '70110003',
         dogId: '90031',
         companionUid: '1000000002',
+        companionTrip: 7,
         inviteCode: '00000000-0000-4000-8000-000000000002',
     });
     const call = sent.find(entry => entry.method === 'PlaceItem');
-    assert.equal(call.body.toString('hex'), coop.requests.PlaceItem, 'field 4/5/6 = 邀请人 uid / 1 / 邀请码');
+    const req = types.TravelPlaceItemRequest.decode(call.body);
+    assert.equal(String(req.dog_id), '90031');
+    assert.equal(String(req.companion_uid), '1000000002');
+    assert.equal(String(req.companion_flag), '7');
+    assert.equal(req.invite_code, '00000000-0000-4000-8000-000000000002');
+    assert.ok(!req.food && !req.toy);
     assert.equal(trip.status, 1);
 });
 
@@ -410,6 +416,17 @@ test('同游出发缺少邀请码时直接拒绝，不发请求', async () => {
         }),
         /缺少邀请码/,
     );
+    assert.equal(sent.length, 0);
+});
+
+test('同游行程号缺失或不合法时不发送出发请求', async () => {
+    const types = await loadTypes();
+    const { service, sent } = buildHarness(types, {});
+    for (const companionTrip of [undefined, 0, -1, 1.5]) {
+        await assert.rejects(() => service.placeTravelItem(undefined, {
+            dogId: '90031', companionUid: '1000000002', inviteCode: 'selected', companionTrip,
+        }), /行程号/);
+    }
     assert.equal(sent.length, 0);
 });
 
@@ -448,6 +465,7 @@ test('好友状态位：3=好友旅行中，带出发/归家时刻，顺序按�
 
     assert.equal(activity.invites.received[0].uid, '1000000002');
     assert.equal(activity.invites.received[0].durationSec, 11952);
+    assert.equal(activity.invites.received[0].trip, 1);
     assert.equal(activity.invites.inviteWindowSec, 3600, 'TravelBase.invite_minutes = 60');
     assert.equal(activity.invites.inviteDeadline, activity.trip.beginTime + 3600);
 });

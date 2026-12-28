@@ -1,4 +1,4 @@
-import { available as spendableStock, exchangeCount, refillCount } from './limits';
+import { available as spendableStock, exchangeCount, refillCount, rememberFullBucket } from './limits';
 import type { RanchAutomationConfig, RanchFeedStage } from '../../config/ranch-automation';
 import type { RanchFriend } from './friend-roster';
 import type { FriendPatrolProgress } from './friends';
@@ -296,6 +296,7 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
                     // 状态或余额变化交给下一次巡查重新报价；已发出但结果未知的写入由持久账本保护。
                     const canBucketFull = action === 'useCan' && error.code === 1003002
                         && /罐头容器已(?:达到上限|满)/.test(error.errorMessage ?? error.message);
+                    if (canBucketFull) rememberFullBucket(raw, input.uid);
                     if (canBucketFull || ['AUTOMATION_BUDGET', 'RANCH_CAN_UNAVAILABLE', 'RANCH_BUCKET_EMPTY', 'INSUFFICIENT_BALANCE', 'RESERVE_PROTECTED', 'PENDING_CONFIRMATION', 'RANCH_OFFER_CHANGED', 'RANCH_EXCHANGE_UNAVAILABLE', 'GOODS_UNAVAILABLE', 'RANCH_STATE_CHANGED', 'RANCH_ITEM_UNAVAILABLE'].includes(error.code)) {
                         if (action === 'claimIllustrated' && error.code === 'RANCH_OFFER_CHANGED') pendingBookKinds.add(input.kind);
                         completedSteps.add(step);

@@ -443,7 +443,7 @@ async function runTravelAutomation(automation: any, deps: any): Promise<any> {
                 const lists = await readInvites();
                 if (lists && !(lists.receivedFailed ?? lists.degraded)) {
                     companion = acceptFrom
-                        .map(uid => lists.received?.find((row: any) => String(row.uid) === uid && row.inviteCode))
+                        .map(uid => lists.received?.find((row: any) => String(row.uid) === uid && row.inviteCode && row.trip > 0))
                         .find(Boolean);
                 }
             }
@@ -552,7 +552,7 @@ async function startTrip(automation: any, deps: any, initialState: any, ctx: any
     };
 
     // 无可用食物时不打断守护。
-    if (!pickTravelFood(state, automation)) {
+    if (!ctx.companion && !pickTravelFood(state, automation)) {
         skip('no-food', '没有符合条件的旅行食物，跳过出发');
         return;
     }
@@ -568,12 +568,12 @@ async function startTrip(automation: any, deps: any, initialState: any, ctx: any
 
     // 食物：已解锁的高等级优先；选中那份库存为 0 时按允许货币买 1 份，买完重读确认。
     if (isTraveling(state)) return restoreGuard();
-    let food = pickTravelFood(state, automation);
-    if (!food) {
+    let food = ctx.companion ? null : pickTravelFood(state, automation);
+    if (!ctx.companion && !food) {
         skip('no-food', '没有已解锁且可购买（货币开关允许）的行囊食物，跳过出发');
         return restoreGuard();
     }
-    if (number(food.owned) <= 0) {
+    if (food && number(food.owned) <= 0) {
         if (automation.travel_auto_buy_food !== true || !food.shop?.goodsId) {
             skip('no-food', '高等级食物库存为 0 且不允许自动购买，跳过出发');
             return restoreGuard();
@@ -605,15 +605,14 @@ async function startTrip(automation: any, deps: any, initialState: any, ctx: any
     }
 
     if (isTraveling(state)) return restoreGuard();
-    const toy = pickTravelToy(state);
+    const toy = ctx.companion ? null : pickTravelToy(state);
     const trip = await run('自动出发', 'place-item', () => deps.placeTravelItem({
-        foodId: food.id,
-        ...(ctx.companion ? { companionUid: ctx.companion.uid, inviteCode: ctx.companion.inviteCode } : {}),
-        // 玩具没库存就不带：服务层会把空 toyId 变成省略的 toy 子消息。
-        toyId: toy ? toy.id : '',
         dogId: dog.id,
-        foodCount: 1,
-        toyCount: 1,
+        ...(ctx.companion ? {
+            companionUid: ctx.companion.uid,
+            companionTrip: ctx.companion.trip,
+            inviteCode: ctx.companion.inviteCode,
+        } : { foodId: food.id, toyId: toy ? toy.id : '', foodCount: 1, toyCount: 1 }),
     }));
     if (!trip) return restoreGuard();
     summary.trip++;
@@ -621,8 +620,8 @@ async function startTrip(automation: any, deps: any, initialState: any, ctx: any
     // autoSettled：出发时撞到 1049003「当前不能调整行囊」，服务层已自动补领上一趟结算并重发成功。
     if (trip.autoSettled)
         tlog('出发前发现上一趟游历结算未领，已自动领取并重新出发', 'success', { action: 'auto-settle', dogId: dog.id });
-    tlog(`已出发：「${dog.name || dog.id}」带「${food.name || food.id}」×1${toy ? ` + 「${toy.name || toy.id}」×1` : '（无玩具库存，不带玩具）'}`, 'success', {
-        action: 'place-item', dogId: dog.id, foodId: food.id, toyId: toy ? toy.id : '',
+    tlog(ctx.companion ? `「${dog.name || dog.id}」已结伴出发` : `已出发：「${dog.name || dog.id}」带「${food.name || food.id}」×1${toy ? ` + 「${toy.name || toy.id}」×1` : '（无玩具库存，不带玩具）'}`, 'success', {
+        action: 'place-item', dogId: dog.id, foodId: food?.id, toyId: toy ? toy.id : '',
     });
 
     // 出发成功后补看护位：农场此刻没有守护犬时，从剩下的狗里按加点降序挑一只可看护的。

@@ -130,7 +130,7 @@ export function parseTokenResponse(data: any): TokenResponse {
     const info = userFields(code === 0 ? data : null);
     return {
         code,
-        message: String(data?.msg || data?.message || '').slice(0, 200),
+        message: code === 0 ? '' : 'credential response rejected',
         accessToken: info.accessToken,
         refreshToken: info.refreshToken,
         openid: info.openid,

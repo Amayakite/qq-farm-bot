@@ -196,3 +196,9 @@ test('QQ 只将已知的繁忙响应交给排队处理，非成功 HTTP 状态�
     reply = { status: 403, data: { ok: true, code: 'bad' } };
     await assert.rejects(client.authorize('sample'));
 });
+
+test('credential errors retain numeric codes without echoing upstream text', () => {
+    const reply = parseTokenResponse({ code: '-101', msg: 'private', message: 'private' });
+    assert.equal(reply.code, -101);
+    assert.doesNotMatch(reply.message, /private/);
+});

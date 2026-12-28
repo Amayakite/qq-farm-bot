@@ -24,7 +24,13 @@ const route = useRoute()
 const { currentAccountId } = storeToRefs(accountStore)
 const { mall, mallLoading, purchasingGoodsId, error, notice } = storeToRefs(commerceStore)
 const selected = ref<MallGoodsDto | null>(null)
-const filter = ref<FilterKey>(route.query.category === 'pet-diary' ? 'activity' : 'all')
+const filter = ref<FilterKey>('all')
+watch(() => [route.query.category, slotType, propsShop] as const, ([category]) => {
+  if (category === 'pet' || category === 'fertilizer')
+    filter.value = category
+  else
+    filter.value = !propsShop && category === 'pet-diary' ? 'activity' : 'all'
+}, { immediate: true })
 const query = ref('')
 watch(() => [slotType, route.query.search] as const, ([slot, search]) => {
   query.value = slot === 5 && typeof search === 'string' ? search.slice(0, 40) : ''
@@ -32,6 +38,8 @@ watch(() => [slotType, route.query.search] as const, ([slot, search]) => {
 const clock = ref(Date.now())
 let timer: number | undefined
 
+const FERTILIZER_IDS = new Set([80001, 80002, 80003, 80004, 80011, 80012, 80013, 80014])
+const DOG_FOOD_IDS = new Set([90004, 90005, 90006])
 const ACTIVITY_ITEM_IDS = new Set([20017, 1028, 1029, 1030, 80101, 80102, 80103, 90031, 90032, 90033, 90034, 90041, 29004, 29005, 101305, 101613, 101618, 101619, 6001, 6002, 26030, 90042])
 
 const filters = computed<Array<{ key: FilterKey, label: string }>>(() => {
@@ -39,14 +47,11 @@ const filters = computed<Array<{ key: FilterKey, label: string }>>(() => {
     { key: 'all', label: '全部' },
     { key: 'free', label: '免费' },
     { key: 'discount', label: '折扣' },
+    { key: 'fertilizer', label: '化肥' },
+    { key: 'pet', label: '狗粮' },
   ]
-  if (!propsShop) {
-    entries.push(
-      { key: 'fertilizer', label: '化肥' },
-      { key: 'pet', label: '狗粮' },
-      { key: 'activity', label: '活动限定' },
-    )
-  }
+  if (!propsShop)
+    entries.push({ key: 'activity', label: '活动限定' })
   return entries
 })
 
@@ -61,9 +66,9 @@ const filteredGoods = computed(() => {
     if (filter.value === 'discount')
       return goods.isDiscounted || !!goods.discountText
     if (filter.value === 'fertilizer')
-      return names.includes('化肥')
+      return names.includes('化肥') || goods.rewards.some(item => FERTILIZER_IDS.has(Number(item.id)))
     if (filter.value === 'pet')
-      return names.includes('狗粮')
+      return names.includes('狗粮') || goods.rewards.some(item => DOG_FOOD_IDS.has(Number(item.id)))
     if (filter.value === 'activity')
       return goods.isDiscounted || goods.rewards.some(item => ACTIVITY_ITEM_IDS.has(Number(item.id)))
     return true
@@ -154,7 +159,6 @@ async function purchase(count: number) {
 
 watch(() => [slotType, propsShop], () => {
   selected.value = null
-  filter.value = 'all'
   load()
 })
 watch(currentAccountId, () => {

@@ -167,6 +167,7 @@ test('the online worker schedules due claims once and invalidates a disconnected
         '../config/config': { CONFIG: {} },
         '../models/store': { getAutomation: () => ({ farm_illustrated: due }) },
         '../services/status': { setRecordGoldExpHook: noop },
+        '../services/daily-stagger': { getDailyStaggerUntilMs: () => 0 },
         '../services/email': { getEmailDailyState: () => ({ doneToday: true }) },
         '../services/automation-lock': localRequire('../services/automation-lock'),
         '../services/illustrated-automation': {

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { NButton } from 'naive-ui/es/button'
 import { storeToRefs } from 'pinia'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { formatDuration, useRanchActions, useRanchClock, useRanchLoader } from '@/components/ranch/ranch-shared'
 import RanchGate from '@/components/ranch/RanchGate.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { useRanchStore } from '@/stores/ranch'
+import { DECOR_AURA_COLORS, DECOR_WEIGHT_PRESETS, decorEntryLabel, formatDecorPct, formatDecorScore, planDecorSwap, rankDecorCombos } from '@/utils/decor-optimizer'
 
 const { state, loading } = storeToRefs(useRanchStore())
 const { refresh } = useRanchLoader('decor')
@@ -17,6 +18,23 @@ const placed = computed<any[]>(() => decor.value?.placed || [])
 const available = computed<any[]>(() => decor.value?.available || [])
 const full = computed(() => !!decor.value && decor.value.placedCount >= decor.value.limit)
 const pendingGifts = computed(() => Number(decor.value?.pendingGifts) || 0)
+
+const preset = ref(0)
+const flatMode = ref(false)
+const recommendations = computed(() => {
+  const weights = DECOR_WEIGHT_PRESETS[preset.value]?.weights
+  if (!weights || !decor.value)
+    return []
+  return rankDecorCombos([...placed.value, ...available.value], weights, {
+    limit: decor.value.limit,
+    flatMode: flatMode.value,
+  }).map(row => ({
+    ...row,
+    plan: planDecorSwap(placed.value, row.combo),
+    buffs: DECOR_AURA_COLORS.filter(color => row.pct[color.key])
+      .map(color => color.attr + formatDecorPct(row.pct[color.key] || 0)).join(' · '),
+  }))
+})
 
 function nextDropText(entry: any) {
   if (!entry?.nextDropAtMs)
@@ -112,6 +130,38 @@ function recall(entry: any) {
             <template v-if="pendingGifts > 0">当前待领取闪耀礼包 ×{{ pendingGifts }}，领取后进入仓库道具。</template>
           </p>
         </div>
+
+        <details v-if="recommendations.length" class="decor-section">
+          <summary class="cursor-pointer font-medium">
+            搭配推荐 · {{ DECOR_WEIGHT_PRESETS[preset]?.name }} · {{ recommendations[0]?.plan.unchanged ? '当前已是推荐搭配' : '查看替换建议' }}
+          </summary>
+          <div class="my-3 flex flex-wrap gap-2">
+            <NButton v-for="(option, index) in DECOR_WEIGHT_PRESETS" :key="option.name" size="small" :type="preset === index ? 'primary' : 'default'" @click="preset = index">
+              {{ option.name }}
+            </NButton>
+          </div>
+          <label class="flex items-center gap-2 text-sm">
+            <input v-model="flatMode" type="checkbox">
+            仅按只数估算，忽略成色值
+          </label>
+          <p class="my-2 text-xs opacity-70">
+            仅作估算，实际加成以放置后的光环数据为准。替换前请先领取礼物。
+          </p>
+          <div v-for="(row, index) in recommendations" :key="index" class="py-2 text-sm">
+            <strong>方案 {{ index + 1 }} · 综合分 {{ formatDecorScore(row.score) }}</strong>
+            <div>{{ row.combo.map(decorEntryLabel).join('、') }}</div>
+            <small>{{ row.buffs }}</small>
+            <div v-if="row.plan.unchanged">
+              当前搭配
+            </div>
+            <div v-if="row.plan.recalls.length">
+              收回 {{ row.plan.recalls.map(decorEntryLabel).join('、') }}
+            </div>
+            <div v-if="row.plan.places.length">
+              放置 {{ row.plan.places.map(decorEntryLabel).join('、') }}
+            </div>
+          </div>
+        </details>
 
         <section class="decor-section">
           <header class="decor-section__head">

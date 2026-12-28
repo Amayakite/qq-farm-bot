@@ -10,7 +10,7 @@ process.env.FARM_ACCOUNT_ID = 'limits-test';
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const { automationBudget } = require('../dist/services/automation-budget');
-const { exchangeCount, feedAllowance, refillCount, withRanchBudget } = require('../dist/services/ranch/limits');
+const { exchangeCount, feedAllowance, refillCount, rememberFullBucket, withRanchBudget } = require('../dist/services/ranch/limits');
 const { RANCH_AUTOMATION_DEFAULTS, isMarketCurrencyEnabled, ranchFriendEnabled } = require('../dist/config/ranch-automation');
 const { applyConfigSnapshot, getAutomation } = require('../dist/models/store/account-config');
 const { getServerTimeSec } = require('../dist/utils/utils');
@@ -113,7 +113,7 @@ test('烟花过滤过期和锁定的批次，每种每好友冷却，共用每�
 
 test('补充按类型合并批次，扣除锁定和过期库存，再按件计日限', async () => {
     const auto = { ...RANCH_AUTOMATION_DEFAULTS, ranch_fill_normal_daily: 2, ranch_fill_normal_reserve: 4 };
-    const raw = { bag: { physical_items: [
+    const raw = { bag: { virtual_items: [], physical_items: [
         { id: 80021, uid: 1, count: 5 }, { id: 80022, uid: 2, count: 2 },
         { id: 80023, uid: 3, count: 50, is_locked: true }, { id: 80021, uid: 4, count: 50, expire_time: 1 },
         { id: 80031, uid: 5, count: 3 },
@@ -152,4 +152,32 @@ test('加速只选指定栏舍和阶段，普通罐头跳过已用动物，按�
     assert.equal(feedAllowance(auto, 7004, 900n).seconds, 900n);
     const organic = await planAction('feed', { all: true, bucketType: 1 }, raw, undefined, 'infant', auto);
     assert.ok(organic.payload.targets.some(t => t.animal_inst_id === 3));
+});
+
+test('罐头按桶剩余空间填充，满桶记忆按账号和类型隔离，喂养或超时后恢复', () => {
+    const auto = { ranch_fill_cans: true };
+    const bucket = { id: 7003, count: 3599999 - 3600 };
+    const raw = { bag: { virtual_items: [bucket], physical_items: [
+        { id: 80021, uid: 1, count: 4 }, { id: 80031, uid: 2, count: 3 },
+    ] } };
+    const count = (uid, now = 100) => refillCount(auto, raw, uid, undefined, now);
+    assert.equal(count('1'), 1);
+    bucket.count++;
+    assert.equal(count('1'), 0);
+    bucket.count--;
+    rememberFullBucket(raw, '1', 100);
+    assert.equal(count('1'), 0);
+    assert.equal(count('2'), 3);
+    const previous = process.env.FARM_ACCOUNT_ID;
+    try {
+        process.env.FARM_ACCOUNT_ID = 'other';
+        assert.equal(count('1'), 1);
+    } finally {
+        process.env.FARM_ACCOUNT_ID = previous;
+    }
+    assert.equal(count('1'), 0);
+    bucket.count -= 3600;
+    assert.equal(count('1'), 2);
+    rememberFullBucket(raw, '1', 100);
+    assert.equal(count('1', 1901), 2);
 });
