@@ -11,7 +11,8 @@ const router = useRouter()
 const app = useAppStore()
 const ranch = useRanchStore()
 const inRanch = computed(() => route.meta.gameSpace === 'ranch')
-const label = computed(() => inRanch.value ? '去农场' : '去牧场')
+const goFarm = computed(() => inRanch.value || route.meta.gameSpace === 'restaurant')
+const label = computed(() => goFarm.value ? '去农场' : '去牧场')
 
 function destinationOf(target: 'farm' | 'ranch') {
   const baseName = String(route.name || 'dashboard').replace(/^ranch-/, '')
@@ -23,7 +24,7 @@ function destinationOf(target: 'farm' | 'ranch') {
 async function switchSpace() {
   if (app.spaceSwitching || ranch.busy)
     return
-  const destination = destinationOf(inRanch.value ? 'farm' : 'ranch')
+  const destination = destinationOf(goFarm.value ? 'farm' : 'ranch')
   app.spaceSwitching = true
   try {
     // 路由加载由全局进度条提示，数据读取留在目标页，不额外锁住导航。
@@ -40,7 +41,7 @@ async function switchSpace() {
 <template>
   <NButton quaternary class="game-space-switch" :loading="app.spaceSwitching" :disabled="app.spaceSwitching || ranch.busy" :title="label" :aria-label="label" @click="switchSpace">
     <template #icon>
-      <span class="text-xl" :class="inRanch ? 'i-carbon-sprout' : 'i-carbon-arrows-horizontal'" aria-hidden="true" />
+      <span class="text-xl" :class="goFarm ? 'i-carbon-sprout' : 'i-carbon-arrows-horizontal'" aria-hidden="true" />
     </template>
     {{ label }}
   </NButton>

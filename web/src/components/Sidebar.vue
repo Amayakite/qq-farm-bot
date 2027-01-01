@@ -12,7 +12,7 @@ import AccountAvatar from '@/components/ui/AccountAvatar.vue'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import { useAccountDialogs } from '@/composables/useAccountDialogs'
 import { useCopyFeedback } from '@/composables/useCopyFeedback'
-import { getSpaceMenu } from '@/router/menu'
+import { getSpaceMenu, restaurantMenuRoutes } from '@/router/menu'
 import { getPlatformLabel, hostingLabel, useAccountStore } from '@/stores/account'
 import { useAppStore } from '@/stores/app'
 import { useAppUpdateStore } from '@/stores/app-update'
@@ -167,7 +167,9 @@ const connection = computed(() => {
 
 const navGroups = computed(() => {
   const inRanch = route.meta.gameSpace === 'ranch'
-  const items = getSpaceMenu(inRanch)
+  const inRestaurant = route.meta.gameSpace === 'restaurant'
+  const restaurant = { path: '/restaurant', label: '餐厅', icon: 'i-carbon-restaurant' }
+  const items = (inRestaurant ? restaurantMenuRoutes.filter(item => !['restaurant-opening', 'restaurant-battlepass'].includes(item.name)) : getSpaceMenu(inRanch))
     .filter(item => !item.meta?.ownerOnly || userStore.isOwner)
     .filter(item => !item.meta?.tenantOnly || userStore.isTenant)
     .filter(item => !item.meta?.tenantHidden || userStore.isOwner)
@@ -183,6 +185,7 @@ const navGroups = computed(() => {
   const shortcuts = [
     { path: '/', label: '农场概览', icon: 'i-carbon-sprout' },
     { path: '/ranch', label: '牧场概览', icon: 'i-farm-barn' },
+    restaurant,
   ]
   if (isAdminRoute.value) {
     return [
@@ -190,10 +193,11 @@ const navGroups = computed(() => {
       { label: '我的游戏', items: shortcuts },
     ]
   }
-  if (inRanch) {
+  if (inRanch || inRestaurant) {
     return [
-      { label: '牧场', items },
+      { label: inRestaurant ? '餐厅' : '牧场', items },
       { label: '切换空间', items: [
+        inRestaurant ? { path: '/ranch', label: '牧场', icon: 'i-farm-barn' } : restaurant,
         { path: '/personal', label: '进入农场', icon: 'i-carbon-sprout' },
         userStore.isOwner
           ? { path: '/admin', label: '管理控制台', icon: 'i-carbon-dashboard' }
@@ -204,7 +208,7 @@ const navGroups = computed(() => {
 
   const game = items.filter(item => item.group !== 'admin' && item.name !== 'Settings')
   return [
-    { label: '农场', items: [...game, { path: '/ranch', label: '进入牧场', icon: 'i-farm-barn' }] },
+    { label: '农场', items: [...game, { path: '/ranch', label: '进入牧场', icon: 'i-farm-barn' }, restaurant] },
     { label: userStore.isOwner ? '管理' : '', items: admin },
   ]
 })

@@ -14,6 +14,7 @@ export const LOG_MODULES: LogFilterOption[] = [
   { label: '所有模块', value: '' },
   { label: '农场', value: 'farm' },
   { label: '牧场', value: 'ranch' },
+  { label: '餐厅', value: 'restaurant' },
   { label: '任务', value: 'task' },
   { label: '系统', value: 'system' },
 ]
@@ -55,6 +56,7 @@ export const SUBMODULE_EVENTS: Record<string, string[]> = {
 export const PARENT_MODULE_QUERY: Record<string, string> = {
   farm: 'farm,friend,warehouse',
   ranch: 'ranch',
+  restaurant: 'restaurant',
   task: 'task',
   system: 'system',
 }
@@ -147,6 +149,7 @@ export function getModulePath(log: any): string {
       return `${moduleLabel(parent)} / ${submoduleLabel(child)}`
     }
   }
+  if (module === 'restaurant' || event.startsWith('restaurant_') || tag === '餐厅') return '餐厅'
   if (module === 'ranch' || event.startsWith('ranch_') || tag === '牧场') return '牧场'
   if (module === 'task') return '任务'
   if (module === 'system' || tag === '系统' || tag === '错误') return '系统'

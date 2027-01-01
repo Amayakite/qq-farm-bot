@@ -11,6 +11,7 @@ const ownerItems = [
   { path: '/admin/tenants', label: '用户', icon: 'i-carbon-user-admin' },
   { path: '/personal', label: '农场', icon: 'i-carbon-sprout' },
   { path: '/ranch', label: '牧场', icon: 'i-farm-barn' },
+  { path: '/restaurant', label: '餐厅', icon: 'i-carbon-restaurant' },
   { path: '/settings', label: '我的', icon: 'i-carbon-settings' },
 ]
 
@@ -18,6 +19,7 @@ const tenantItems = [
   { path: '/home', label: '首页', icon: 'i-carbon-home' },
   { path: '/personal', label: '农场', icon: 'i-carbon-sprout' },
   { path: '/ranch', label: '牧场', icon: 'i-farm-barn' },
+  { path: '/restaurant', label: '餐厅', icon: 'i-carbon-restaurant' },
   { path: '/activity', label: '活动', icon: 'i-carbon-events' },
   { path: '/settings', label: '我的', icon: 'i-carbon-settings' },
 ]
@@ -26,6 +28,8 @@ const items = computed(() => userStore.isOwner ? ownerItems : tenantItems)
 
 // 牧场子页归在牧场标签，跨页面时保持当前位置可见。
 const currentTab = computed(() => {
+  if (route.meta.gameSpace === 'restaurant')
+    return '/restaurant'
   if (route.meta.gameSpace === 'ranch')
     return '/ranch'
   if (route.name === 'admin-appearance')
@@ -58,7 +62,7 @@ const currentTab = computed(() => {
 .mobile-bottom-nav {
   flex: none;
   display: none;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   padding: 4px max(8px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
   border-top: 1px solid var(--ui-border);
   background: var(--ui-surface);

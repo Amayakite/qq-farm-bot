@@ -23,9 +23,9 @@ const {
     isGatewayIdleForLowPriority,
 } = require('./low-priority-gate');
 const {
-    backgroundPacingWaitMs,
+    businessPacingWaitMs,
     describeRequestClassMarker,
-    isBackgroundPacedClass,
+    isBusinessPacedClass,
     isClassQueueFull,
     maxQueuedForClass,
     resolveRequestClass,
@@ -147,12 +147,13 @@ const MAX_DESCRIBED_PENDING_REQUESTS = 6;
 let nextRequestId = 1;
 let wsErrorState = { code: 0, at: 0, message: '' };
 let lastRequestPressureLogAt = 0;
-let lastBackgroundSentMono = 0;
+let lastBusinessSentMono = 0;
 const networkScheduler = createScheduler('network');
 const gatewayTokens = new GatewayTokenProvider();
 let lastHeartbeatMono = performance.now();
 let lastInboundMono = performance.now();
 let heartbeatMissCount = 0;
+let silentHeartbeatMisses = 0;
 
 function settleQueuedRequest(request: QueuedRequest, error?: Error, value?: { body: Buffer; meta: any }): void {
     if (request.settled) return;
@@ -247,7 +248,7 @@ function takeDispatchableRequest(): { request?: QueuedRequest; waitMs?: number }
     const index = selectDispatchIndex(requestQueue, Array.from(pendingCallbacks.values()), performance.now());
     if (index < 0) return {};
     const candidate = requestQueue[index];
-    const waitMs = backgroundPacingWaitMs(candidate.requestClass, lastBackgroundSentMono, performance.now());
+    const waitMs = businessPacingWaitMs(candidate.requestClass, lastBusinessSentMono, performance.now());
     if (waitMs > 0) return { waitMs };
     return { request: requestQueue.splice(index, 1)[0] };
 }
@@ -256,7 +257,7 @@ function drainRequestQueue(): void {
     while (requestQueue.length > 0) {
         const { request, waitMs } = takeDispatchableRequest();
         if (!request) {
-            if (waitMs) networkScheduler.setTimeoutTask('background_pace', waitMs, () => drainRequestQueue());
+            if (waitMs) networkScheduler.setTimeoutTask('business_pace', waitMs, () => drainRequestQueue());
             break;
         }
 
@@ -267,7 +268,7 @@ function drainRequestQueue(): void {
 
         const seq = clientSeq;
         request.seq = seq;
-        if (isBackgroundPacedClass(request.requestClass)) lastBackgroundSentMono = performance.now();
+        if (isBusinessPacedClass(request.requestClass)) lastBusinessSentMono = performance.now();
         const pending: PendingRequest | undefined = request.expectReply ? {
             serviceName: request.serviceName,
             methodName: request.methodName,
@@ -382,8 +383,10 @@ async function loginGameScene(globalSceneId: number): Promise<any> {
     const body = types.PlayerSceneLoginRequest.encode({ global_scene_id: globalSceneId }).finish();
     const response = await sendMsgAsync('gamepb.globalscenepb.GlobalSceneService', 'PlayerSceneLogin', body);
     const scene = types.PlayerSceneLoginReply.decode(response.body);
-    const data = globalSceneId === 2 ? scene.big_farm_scene_ext_data : scene.farm_scene_ext_data;
-    if (scene.global_scene_id !== globalSceneId || !data?.length) throw new Error('游戏场景登录回包不完整');
+    const data = globalSceneId === 2 ? scene.big_farm_scene_ext_data
+        : globalSceneId === 3 ? scene.restaurant_scene_ext_data : scene.farm_scene_ext_data;
+    // 餐厅详情通过 restaurantpb 读取，服务端可能不下发 restaurant_scene_ext_data。
+    if (scene.global_scene_id !== globalSceneId || (globalSceneId !== 3 && !data?.length)) throw new Error('游戏场景登录回包不完整');
     userState.globalSceneId = globalSceneId;
     if (toNum(scene.server_time) > 0) syncServerTime(toNum(scene.server_time));
     return scene;
@@ -589,9 +592,10 @@ function handleMessage(data: Buffer): void {
     try {
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
         const msg = types.GateMessage.decode(buf);
-        lastInboundMono = performance.now();
         const meta = msg.meta;
         if (!meta) return;
+        lastInboundMono = performance.now();
+        silentHeartbeatMisses = 0;
 
         if (meta.server_seq) {
             const seq = toNum(meta.server_seq);
@@ -1116,6 +1120,7 @@ function startHeartbeat(context: ConnectionContext): void {
     lastHeartbeatMono = performance.now();
     lastInboundMono = performance.now();
     heartbeatMissCount = 0;
+    silentHeartbeatMisses = 0;
 
     networkScheduler.setIntervalTask('heartbeat_interval', CONFIG.heartbeatInterval, async () => {
         if (!isCurrentConnection(context) || context.phase !== 'online' || !userState.gid) return;
@@ -1136,6 +1141,7 @@ function startHeartbeat(context: ConnectionContext): void {
             networkEvents.emit('sessionTelemetry');
             lastHeartbeatMono = performance.now();
             heartbeatMissCount = 0;
+            silentHeartbeatMisses = 0;
             try {
                 const reply = types.HeartbeatReply.decode(replyBody);
                 if (reply.server_time) syncServerTime(toNum(reply.server_time));
@@ -1145,16 +1151,17 @@ function startHeartbeat(context: ConnectionContext): void {
             busyDuringMisses ||= busyAtSend || congested();
             heartbeat.failures += 1;
             heartbeatMissCount += 1;
+            silentHeartbeatMisses += 1;
             const now = performance.now();
             const inboundSilenceMs = Math.max(0, now - lastInboundMono);
             const heartbeatSilenceMs = Math.max(0, now - lastHeartbeatMono);
             logWarn(
                 '心跳',
-                `心跳未响应 (miss=${heartbeatMissCount}/${busyDuringMisses ? 6 : MAX_HEARTBEAT_MISSES}, `
+                `心跳未响应 (silent=${silentHeartbeatMisses}, miss=${heartbeatMissCount}/${busyDuringMisses ? 6 : MAX_HEARTBEAT_MISSES}, `
                 + `heartbeat=${Math.round(heartbeatSilenceMs / 1000)}s, inbound=${Math.round(inboundSilenceMs / 1000)}s, `
                 + `pending=${pendingCallbacks.size}, queued=${requestQueue.length}, active=${describePendingRequests()})`,
             );
-            if (!shouldTerminateForHeartbeat(heartbeatMissCount, inboundSilenceMs, busyDuringMisses)) return;
+            if (!shouldTerminateForHeartbeat(silentHeartbeatMisses, inboundSilenceMs, busyDuringMisses)) return;
 
             log('心跳', '连续心跳超时且连接无入站数据，账号将停止运行...');
             finalizeConnection(context, {
@@ -1176,7 +1183,7 @@ function clearNetworkRuntime(reason: string): void {
     rejectAllQueuedRequests(`请求已中断: ${reason}`);
     rejectAllPendingRequests(`请求已中断: ${reason}`);
     networkScheduler.clearAll();
-    lastBackgroundSentMono = 0;
+    lastBusinessSentMono = 0;
     stopAceRuntime(true);
     gatewayTokens.clear();
     invalidateLandForecast();
@@ -1195,6 +1202,7 @@ function getConnectionDiagnostics(context: ConnectionContext | null) {
         lastInboundAgeMs: Math.max(0, performance.now() - lastInboundMono),
         lastHeartbeatAgeMs: Math.max(0, performance.now() - lastHeartbeatMono),
         heartbeatMissCount,
+        silentHeartbeatMisses,
         pendingRequests: describePendingRequests(),
         queuedRequests: describeQueuedRequests(),
         ace: context?.phase === 'online' ? getAceDiagnostics() : null,

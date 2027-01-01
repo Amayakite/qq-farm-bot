@@ -72,7 +72,7 @@ function skipOnce(log: any, key: string, message: string): void {
 }
 
 function claimKeyOf(interaction: any): string {
-    return [String(interaction?.gid ?? ''), String(interaction?.eventType ?? ''), String(interaction?.createdAt ?? '')].join(':');
+    return [String(interaction?.gid ?? ''), String(interaction?.eventType ?? ''), String(interaction?.createdAt ?? ''), String(interaction?.relationLevel || 1)].join(':');
 }
 
 function pruneClaimedKeys(): void {
@@ -133,6 +133,13 @@ async function runCloseFriendAutomation(automation: any, deps: any): Promise<any
                 cfLog(log, `已领取密友「${interaction?.name || `GID:${gid}`}」的 ${level} 级奖励`, 'success', { gid, action: 'claim-reward' });
                 await pause(STEP_SPACER_MS);
             } catch (error: any) {
+                if (Number(error?.code) === 1047103) {
+                    // 只确认当前互动等级无奖励，其他等级和好友仍可领取。
+                    claimedKeys.set(key, Date.now());
+                    summary.skippedClaims++;
+                    await pause(STEP_SPACER_MS);
+                    continue;
+                }
                 summary.errors++;
                 cfLog(log, `密友 ${level} 级奖励领取失败（GID ${gid}，事件 ${eventType}）：${error?.message || error}`, 'error', { gid, action: 'claim-reward' });
                 break; // 回包不确认就停，不用旧快照继续猜。

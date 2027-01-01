@@ -36,7 +36,10 @@ let cycleChanged = false;
 let ownRecheckUsed = false;
 const completedPhases = new Set<string>();
 const completedSteps = new Set<string>();
-const pendingBookKinds = new Set<'normal' | 'giant'>();
+const bookKinds = ['normal', 'giant', 'shiny'] as const;
+const pendingBookKinds = new Set<typeof bookKinds[number]>();
+let nextBookCheckAt = 0;
+let nextLabCheckAt = 0;
 let shedCheckPending = true;
 let shedNotifyRevision = 0;
 const PATROL_SLICE_MS = 5000;
@@ -90,7 +93,7 @@ function noteRanchFacilities(facilities: any[]): boolean {
     return true;
 }
 
-function noteBookReward(kind: 'normal' | 'giant', available: boolean): boolean {
+function noteBookReward(kind: typeof bookKinds[number], available: boolean): boolean {
     if (pendingBookKinds.has(kind) === available) return false;
     if (available) {
         pendingBookKinds.add(kind);
@@ -145,13 +148,13 @@ function getRoutineState(): any {
             'ranch_market_organic', 'ranch_market_all', ...RANCH_MARKET_SWITCH_KEYS, 'ranch_friend_enabled', ...Object.values(FRIEND_CONTROLS),
             'ranch_fill_normal', 'ranch_fill_organic', 'ranch_lab_paid', 'ranch_market_discount_only',
         ].includes(key) && auto[key]);
-    const routineDue = work || auto.ranch_activate_shed && shedCheckPending || auto.ranch_illustrated && pendingBookKinds.size > 0
+    const routineDue = work || auto.ranch_activate_shed && shedCheckPending || auto.ranch_illustrated && (pendingBookKinds.size > 0 || Date.now() >= nextBookCheckAt)
         || auto.ranch_task && due(daily.getTaskRoutineState()) || auto.ranch_share && due(daily.getShareRoutineState())
         || auto.ranch_daily_benefit && due(daily.getBenefitRoutineState());
     const pending = routineDue || isRanchMarketEnabled(auto) && (marketCheckPending || auto.ranch_market_all);
     return {
         doneToday: !pending,
-        nextCheckAt: pending ? nextCheckAt : Math.min(strokeReset || Infinity, mosquitoReset || Infinity),
+        nextCheckAt: pending ? nextCheckAt : Math.min(strokeReset || Infinity, mosquitoReset || Infinity, auto.ranch_illustrated ? nextBookCheckAt : Infinity),
     };
 }
 
@@ -383,10 +386,16 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             });
 
             await phase('lab', async () => {
-                if (!enabled('ranch_lab_auto')) return;
+                if (!enabled('ranch_lab_auto') || Date.now() < nextLabCheckAt) return;
                 const lab = require('./lab');
                 const info = await lab.getLabInfo(raw);
-                if (!info.active || info.remaining <= 0) return;
+                if (!info.active || info.remaining <= 0) {
+                    const now = Date.now();
+                    const resetAt = Number(info.resetTimeMs);
+                    nextLabCheckAt = info.active && resetAt > now
+                        ? Math.min(resetAt, now + 6 * 3600_000) : now + 30 * 60_000;
+                    return;
+                }
                 const plan = lab.buildLabAutoPlan(info.animals);
                 const used = Number(info.freeUsed || 0) + Number(info.paidUsed || 0);
                 const total = Number(info.freeTotal || 0) + Number(info.paidTotal || 0);
@@ -434,7 +443,12 @@ async function run(options: { farmDeadline?: () => number; canContinue?: () => b
             });
 
             // 成熟动物腾栏后，在补栏前核对一次。让路时保留尚未核对的图鉴。
-            for (const kind of ['normal', 'giant'] as const) {
+            // 闪耀奖励没有稳定的推送；周期补查走原有报价与确认流程。
+            if (enabled('ranch_illustrated') && Date.now() >= nextBookCheckAt) {
+                nextBookCheckAt = Date.now() + 30 * 60_000;
+                for (const kind of bookKinds) pendingBookKinds.add(kind);
+            }
+            for (const kind of bookKinds) {
                 if (!enabled('ranch_illustrated') || !pendingBookKinds.delete(kind)) continue;
                 completedSteps.delete(`claimIllustrated:${JSON.stringify({ kind })}`);
                 try {
@@ -673,6 +687,7 @@ module.exports = {
     run, getRoutineState, selectAnimal, requestMarketCheck, noteMarketVisit, noteBookReward, noteRanchFacilities,
     resetSchedule: () => {
         scheduleRevision++;
+        nextLabCheckAt = 0;
         requestMarketCheck();
         nextCheckAt = 0;
         lastMarketRotation = null;

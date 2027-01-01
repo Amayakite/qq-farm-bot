@@ -48,6 +48,7 @@ function activate() {
           <small v-if="editions && editions > 1">共 {{ editions }} 期</small>
         </strong>
         <span>{{ activityPeriod(entry, now) }}</span>
+        <span v-if="group === 'game' && entry.gameSummary" class="event-summary">{{ entry.gameSummary }}</span>
         <span v-if="group === 'past'">{{ entry.activityIds.join(' · ') }}</span>
       </span>
       <span v-if="action === 'open'" class="action">
@@ -78,6 +79,11 @@ function activate() {
 </template>
 
 <style scoped>
+.entry .caption .event-summary {
+  color: var(--ui-primary);
+  font-weight: 500;
+}
+
 .entry {
   position: relative;
 }

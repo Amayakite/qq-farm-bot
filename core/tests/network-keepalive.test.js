@@ -64,14 +64,15 @@ test('heartbeat request body reproduces the official capture byte for byte', asy
 });
 
 test('default client version has a release timestamp', () => {
-    assert.equal(DEFAULT_CLIENT_VERSION, '1.19.0.2_20261228');
-    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1798397400000);
+    assert.equal(DEFAULT_CLIENT_VERSION, '1.19.0.10_20261228');
+    assert.equal(DEFAULT_CLIENT_VERSION_UPDATED_AT, 1798703206000);
 });
 
 test('newer timestamp wins when resolving the client version', () => {
     const older = 1797156300000;
     for (const platform of ['qq', 'wx']) {
-        assert.equal(resolveClientVersion('1.18.1.20_20261210', older, platform).clientVersion, '1.19.0.2_20261228');
+        assert.equal(resolveClientVersion('1.18.1.20_20261210', older, platform).clientVersion, '1.19.0.10_20261228');
+        assert.equal(resolveClientVersion('1.19.0.2_20261228', 1798397400000, platform).clientVersion, DEFAULT_CLIENT_VERSION);
         assert.equal(resolveClientVersion('custom', older + 1, platform).clientVersion, 'custom');
     }
     const newer = DEFAULT_CLIENT_VERSION_UPDATED_AT + 1;

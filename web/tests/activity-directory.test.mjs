@@ -209,3 +209,15 @@ test('补充说明的来源与游戏规则可区分，未登记玩法仅展示�
   assert.equal(directoryAction(manual, Date.now()), 'rules')
   assert.equal(native.rulesSource, 'child')
 })
+
+test('新年游戏内活动只显示摘要和规则，不生成领奖入口', () => {
+  const [row] = normalizeActivityDirectory([{
+    id: '2026123101', name: '新手红包', gameSummary: '红包任务进度 0 / 8',
+    rules: { title: '新手红包', paragraphs: ['领取结果以小游戏为准。'] }, rulesSource: 'supplement',
+    endTime: 1798980000,
+  }])
+  assert.equal(row.gameSummary, '红包任务进度 0 / 8')
+  assert.equal(activityGroup(row, 1798900000000), 'game')
+  assert.equal(directoryAction(row, 1798900000000), 'rules')
+  assert.equal(activityGroup(row, 1798980000000), 'past')
+})

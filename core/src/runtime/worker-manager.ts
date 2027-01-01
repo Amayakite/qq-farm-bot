@@ -17,6 +17,14 @@ const API_CALL_TIMEOUTS_MS: Record<string, number> = {
     getPetDiaryFriend: 30000,
     scanWeatherFriends: 60000,
     getWeatherFriends: 30000,
+    // 餐厅需要切换到 scene 3 并串行读取/恢复多个快照，默认 10 秒会在进入页面时直接超时。
+    // 数值低于前端对应请求的超时时间，确保超时能以业务错误返回而不是让页面请求先被中断。
+    getRestaurantState: 40000,
+    operateRestaurant: 40000,
+    getRestaurantCareer: 25000,
+    getRestaurantBag: 25000,
+    runRestaurantAutomation: 110000,
+    getRestaurantTasks: 25000,
     clearRanchIllustratedNew: 40000,
     // 这些操作依次读取多份进度或写入后回读，避免在正常响应到达前误报失败。
     getFriendRecallActivity: 22000,
@@ -88,8 +96,17 @@ function createWorkerManager(options: WorkerManagerOptions) {
     const tracker = managed && !useThreadRuntime ? new BackendChildTracker(path.join(getRuntimePaths().runtimeDir, 'backend-children.json')) : null;
     let shuttingDown = false;
 
+    function accountScope(account: any) {
+        return {
+            FARM_ACCOUNT_ID: String(account.id || ''),
+            FARM_ACCOUNT_CREATED_AT: String(account.createdAt || ''),
+            FARM_OWNER_ID: String(account.ownerId || ''),
+        };
+    }
+
     function createThreadWorker(account: any): any {
         const workerOptions: any = {
+            env: { ...processRef.env, ...accountScope(account) },
             workerData: {
                 accountId: String(account.id || ''),
                 channel: 'thread',
@@ -110,12 +127,12 @@ function createWorkerManager(options: WorkerManagerOptions) {
             return fork(mainEntryPath, [], {
                 execPath: processRef.execPath,
                 stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-                env: { ...processRef.env, FARM_WORKER: '1', FARM_ACCOUNT_ID: String(account.id || '') },
+                env: { ...processRef.env, FARM_WORKER: '1', ...accountScope(account) },
             });
         }
         const forkOptions: any = {
             stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-            env: { ...processRef.env, FARM_ACCOUNT_ID: String(account.id || '') },
+            env: { ...processRef.env, ...accountScope(account) },
         };
         if (workerScriptPath.endsWith('.ts')) {
             forkOptions.execArgv = ['--require', 'tsx/cjs'];

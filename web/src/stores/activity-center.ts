@@ -19,6 +19,7 @@ export interface ActivityDirectoryItemDto {
   instanceId?: string | null
   type?: string
   rules?: ActivityRulesDto
+  gameSummary?: string
   rulesSource?: 'activity' | 'group' | 'child' | 'supplement'
   gameplayKey: ActivityGameplayKey | null
   gameplayTargets: ActivityTabKey[]
@@ -926,6 +927,7 @@ export function normalizeActivityDirectory(value: unknown): ActivityDirectoryIte
       name,
       type: /^[1-9]\d{0,18}$/.test(type) ? type : undefined,
       rules: rules.paragraphs.length ? { title: rules.title.slice(0, 40), paragraphs: rules.paragraphs.slice(0, 8).map(line => line.slice(0, 200)) } : undefined,
+      gameSummary: text(entry.gameSummary).slice(0, 100) || undefined,
       rulesSource: rules.paragraphs.length ? rulesSource : undefined,
       startTime: toMilliseconds(first(entry.startTime, entry.start_time, entry.beginTime, entry.begin_time)) || null,
       endTime: toMilliseconds(first(entry.endTime, entry.end_time)) || null,

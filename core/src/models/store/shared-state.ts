@@ -77,6 +77,75 @@ function normalizeUI(input: unknown): UIConfig {
 const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
     automation: {
         ...RANCH_AUTOMATION_DEFAULTS,
+        // QQ 餐厅日常自动化：默认关闭，由餐厅策略设置单独开启。
+        restaurant_auto_enabled: false,
+        restaurant_auto_task: false,
+        restaurant_auto_activity_claim: false,
+        /** 商城「每日福利」等免费限购商品：随餐厅自动化一并自动领取，默认开启 */
+        restaurant_auto_mall_free: true,
+        restaurant_auto_mall_daily_welfare: true,
+        restaurant_auto_mall_opening_share: true,
+        restaurant_auto_clean_trash: false,
+        restaurant_auto_clean_social_items: false,
+        restaurant_auto_use_items: false,
+        /** 自动摆放餐厅装饰道具（大麦 / 满堂红 / 彩蝶迎宾），默认关闭，与外卖道具分开 */
+        restaurant_auto_use_decor: false,
+        /** 自动将餐厅鲜花送给指定好友；默认关闭，目标好友必须显式配置 */
+        restaurant_auto_gift_decor: false,
+        restaurant_decor_gift_gids: [],
+        restaurant_auto_study_fast: false,
+        restaurant_max_actions: 10,
+        restaurant_max_seconds: 20,
+        restaurant_restock_target: 100,
+        restaurant_coin_limit: 5000,
+        restaurant_coin_daily: 20000,
+        restaurant_voucher_daily: 0,
+        restaurant_diamond_daily: 0,
+        restaurant_voucher_reserve: 0,
+        restaurant_diamond_reserve: 0,
+        /** 自动购买外卖（厨神券 / 钻石拆分为独立开关与份数，默认关闭、每类 1 份） */
+        restaurant_auto_buy_takeout: false,
+        restaurant_auto_buy_takeout_count: 1,
+        restaurant_auto_buy_takeout_voucher: false,
+        restaurant_auto_buy_takeout_voucher_count: 1,
+        restaurant_auto_buy_takeout_diamond: false,
+        restaurant_auto_buy_takeout_diamond_count: 1,
+        /** 自动购买外卖 · 限时商店（默认关闭，与礼包商店分开控制） */
+        restaurant_auto_buy_takeout_limited_voucher: false,
+        restaurant_auto_buy_takeout_limited_diamond: false,
+        restaurant_auto_buy_takeout_limited_diamond_count: 1,
+        restaurant_auto_study: false,
+        restaurant_auto_recall_study: false,
+        restaurant_auto_research_recipe: false,
+        restaurant_auto_select_dish: false,
+        restaurant_auto_hire: false,
+        restaurant_auto_restock: false,
+        restaurant_auto_claim_reward: false,
+        restaurant_auto_patrol: false,
+        restaurant_auto_mooch: false,
+        restaurant_auto_place_items: false,
+        restaurant_interval_minutes: 30,
+        restaurant_coin_reserve: 0,
+        restaurant_daily_coin_limit: 0,
+        restaurant_hire_hours: 6,
+        restaurant_hire_limit: 0,
+        restaurant_hire_roles: [1, 2, 3],
+        restaurant_friend_gids: [],
+        restaurant_friend_blacklist: [],
+        restaurant_quiet_enabled: false,
+        restaurant_quiet_start: '23:00',
+        restaurant_quiet_end: '07:00',
+        restaurant_study_limit: 0,
+        restaurant_restock_threshold: 30,
+        restaurant_restock_count: 0,
+        restaurant_dish_strategy: 'level',
+        restaurant_main_dish: 0,
+        restaurant_side_dish: 0,
+        restaurant_fallback_strategy: 'none',
+        restaurant_inventory_first: true,
+        restaurant_allow_stock_loss: false,
+        restaurant_decor_budget: 0,
+        restaurant_auto_reveal_hint: false,
         farm: true,
         farm_harvest_tiangong: true,
         farm_push: true,
@@ -383,6 +452,11 @@ function cloneAccountConfig(base: Partial<AccountConfig> = DEFAULT_ACCOUNT_CONFI
             automation[key] = Array.isArray(srcAutomation[key]) ? [...srcAutomation[key]] : [];
             continue;
         }
+        if (key.startsWith('restaurant_') && Array.isArray(automation[key])) {
+            const incoming = srcAutomation[key];
+            (automation as any)[key] = Array.isArray(incoming) ? [...incoming] : [...(automation[key] as any[])];
+            continue;
+        }
         if (key === 'ranch_coop_cub_priority' || key === 'ranch_shed_cub_priority') {
             automation[key] = [...(srcAutomation[key] ?? automation[key])];
             continue;
@@ -459,6 +533,8 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
                 cfg.automation.fertilizer = normalizeFertilizerMode(v, cfg.automation.fertilizer);
             } else if (k === 'fertilizer_land_types') {
                 cfg.automation.fertilizer_land_types = normalizeFertilizerLandTypes(v, cfg.automation.fertilizer_land_types);
+            } else if (k.startsWith('restaurant_')) {
+                (cfg.automation as any)[k] = require('../../config/restaurant-policy').normalizeOption(k, v, (cfg.automation as any)[k]);
             } else if (k.startsWith('ranch_')) {
                 (cfg.automation as any)[k] = normalizeRanchSetting(k, v);
             } else if (k === 'fertilizer_smart_seconds') {

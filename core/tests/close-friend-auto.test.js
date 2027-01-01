@@ -208,3 +208,23 @@ test('分别保存两个账号的设置，局部更新不改变间隔或串用�
     assert.deepEqual(getAutomation('test-b').close_friend_auto_gids, ['333']);
     assert.equal(getAutomation('test-b').travel_auto_enabled, false);
 });
+
+test('无可领奖励按互动和等级去重，不阻断下一位密友', async () => {
+    const interactions = [{ gid: '671', relationLevel: 1 }, { gid: '672', relationLevel: 1 }];
+    const config = enabled({ close_friend_auto_place_item: false });
+    const calls = [];
+    const options = deps({
+        fetchInteractions: async () => ({ interactions }),
+        claimReward: async (gid, level) => {
+            calls.push([gid, level]);
+            if (gid === '671' && level === 1) throw Object.assign(new Error(), { code: 1047103 });
+        },
+    });
+    const result = await auto.runCloseFriendAutomation(config, options);
+    assert.equal(result.errors, 0);
+    assert.equal(result.claimed, 1);
+    await auto.runCloseFriendAutomation(config, options);
+    interactions[0].relationLevel++;
+    await auto.runCloseFriendAutomation(config, options);
+    assert.deepEqual(calls, [['671', 1], ['672', 1], ['671', 2]]);
+});

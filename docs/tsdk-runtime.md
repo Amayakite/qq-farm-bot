@@ -2,12 +2,12 @@
 
 ## 版本与来源
 
-QQ 和微信当前使用客户端版本 `1.19.0.2_20261228`，各自加载独立二进制。资源取自 [QQ 更新](https://github.com/muyuewang/qq-farm-bot-404/commit/110e455bee) 和 [微信更新](https://github.com/muyuewang/qq-farm-bot-404/commit/26d9316a17)，已核对文件摘要。
+QQ 和微信当前使用客户端版本 `1.19.0.10_20261228`，各自加载独立二进制。资源取自 [QQ 更新](https://github.com/muyuewang/qq-farm-bot-li/commit/e20f87da54) 和 [微信更新](https://github.com/muyuewang/qq-farm-bot-li/commit/bc3f862437)，已核对文件摘要。
 
 | 平台 | 资源文件 | TSDK 版本 | 字节数 | SHA-256 |
 | --- | --- | --- | ---: | --- |
-| QQ | `core/src/utils/tsdk.wasm` | `v3.9.0.1798376485` | 161051 | `354e69c49b7cfba706229a0adfd8aca46c235120d537913980670931c25d43d6` |
-| 微信 | `core/src/utils/tsdk-wx.wasm` | `v3.9.0.1798375661` | 161005 | `ab251328dbf0e232e14bff51a40e8d8b6471ecb86974142de5977018ee9365fa` |
+| QQ | `core/src/utils/tsdk.wasm` | `v3.9.0.1798627191` | 160923 | `dcd8dae1247aa7f878dee6d0948bc85a2e3525804d2dbf54ad691454511ab34d` |
+| 微信 | `core/src/utils/tsdk-wx.wasm` | `v3.9.0.1798454949` | 160877 | `451e303b1a80d2a41304d43a5f10730d729e852740aa66bb962ad9582d867cf6` |
 
 诊断信息的 `wasmPath` 和 `wasmSha256` 标识实际加载的文件。升级时应同时校对主进程和独立会话宿主的运行时版本、双端资源及下次启动的镜像。现有会话保持连接，运行中的实例可能仍持有旧版本。下方历史记录的验证结论只适用于相应版本。平台选择及已知限制见[微信连接诊断](wechat-connection.md)。
 

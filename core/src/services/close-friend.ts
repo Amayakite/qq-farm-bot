@@ -8,7 +8,8 @@ const { toNum } = require('../utils/utils');
 async function rpc(method: string, data: Record<string, unknown>) {
     const request = types[method + 'Request'];
     const body = request.encode(request.fromObject(data)).finish();
-    const reply = await sendMsgAsync('gamepb.closefriendpb.CloseFriendService', method, body);
+    const reply = await sendMsgAsync('gamepb.closefriendpb.CloseFriendService', method, body,
+        method === 'ClaimCloseFriendReward' ? { expectedErrorCodes: [1047103] } : {});
     return types[method + 'Reply'].decode(reply.body);
 }
 
@@ -45,9 +46,9 @@ async function ensureCloseFriendViewMap(force = false) {
     reading = rpc('GetCloseFriends', {}).then(reply => {
         const next = new Map<number, any>();
         for (const row of reply.friends || []) {
-            const gid = toNum(row.gid);
+            const gid = Number(toNum(row.gid));
             if (!Number.isSafeInteger(gid) || gid <= 0) continue;
-            const relationLevel = toNum(row.relation_level);
+            const relationLevel = Number(toNum(row.relation_level));
             const privilegeSetting = {
                 disableHelpHarvest: !!row.privilege_setting?.disable_help_harvest,
                 disableHelpPlant: !!row.privilege_setting?.disable_help_plant,

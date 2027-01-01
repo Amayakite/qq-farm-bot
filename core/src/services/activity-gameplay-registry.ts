@@ -1,5 +1,6 @@
 import type { ActivityWindow } from '../config/sell-conditions';
 import { inPeriod, periodFor, seasonalGroups } from './activity-center/seasonal';
+import { gameEventRows } from './activity-center/game-events';
 import { withDirectoryDetails } from './activity-center/rules';
 
 const { toTimeSec } = require('../utils/utils');
@@ -243,7 +244,7 @@ function directoryWindowsFromList(
             });
         }
     }
-    return withDirectoryDetails([...rows.values()], activities);
+    return gameEventRows(withDirectoryDetails([...rows.values()], activities), activities, nowSec);
 }
 
 function buildActivityGameplayBindings(context: ActivityGameplayContext): ReadonlyMap<string, readonly ActivityGameplayBinding[]> {

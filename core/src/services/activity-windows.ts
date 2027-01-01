@@ -11,7 +11,7 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 const RETRY_LOG_INTERVAL_MS = 60 * 1000;
 
 let activityWindows: ReadonlyMap<string, ActivityWindow> = new Map();
-let directoryWindows: ReadonlyArray<ActivityWindow & { gameplayKey?: string }> = [];
+let directoryWindows: ReadonlyArray<ActivityWindow & { gameplayKey?: string; gameSummary?: string }> = [];
 let loadedAt = 0;
 let pendingRefresh: Promise<{ windows: ReadonlyMap<string, ActivityWindow>; activities: any[] }> | null = null;
 let revision = 0;
@@ -33,7 +33,7 @@ function decodeActivityWindows(reply: any): ReadonlyMap<string, ActivityWindow> 
     return windows;
 }
 
-// 原始活动数据只在本次请求内共享。缓存只存公开时间和目录，不保留玩家状态或名单。
+// 原始活动数据只在本次请求内共享。目录在账号 worker 内缓存，只含时间、说明和汇总进度，不保留名单和原始任务。
 async function requestActivityList() {
     if (pendingRefresh) return pendingRefresh;
     const version = revision;
@@ -97,7 +97,10 @@ async function getActivityWindows(): Promise<ReadonlyArray<ActivityWindow>> {
             if (directoryWindows.length === 0) throw error;
         }
     }
-    return directoryWindows.map(window => ({ ...window }));
+    const now = getServerTimeSec();
+    // 账号限定入口在刷新失败或活动截止时不复用上次的进度。
+    return directoryWindows.filter(row => !row.gameSummary || (Date.now() - loadedAt < CACHE_TTL_MS
+        && row.beginTime <= now && now < row.endTime)).map(window => ({ ...window }));
 }
 
 function invalidateActivityWindows(): void {

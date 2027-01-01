@@ -24,6 +24,7 @@ async function loadProto(): Promise<void> {
         getResourcePath('proto', 'homesteadpb.proto'),
         getResourcePath('proto', 'ranchpb.proto'),
         getResourcePath('proto', 'ranchlabpb.proto'),
+        getResourcePath('proto', 'restaurantpb.proto'),
         getResourcePath('proto', 'ranchdecorpb.proto'),
         getResourcePath('proto', 'plantpb.proto'),
         getResourcePath('proto', 'corepb.proto'),
@@ -142,6 +143,12 @@ async function loadProto(): Promise<void> {
     types.PlayerLoginReply = root.lookupType('gamepb.userpb.PlayerLoginReply');
     types.PlayerSceneLoginRequest = root.lookupType('gamepb.globalscenepb.PlayerSceneLoginRequest');
     types.PlayerSceneLoginReply = root.lookupType('gamepb.globalscenepb.PlayerSceneLoginReply');
+    {
+        const definitions = root.lookup('gamepb.restaurantpb') as protobuf.Namespace;
+        for (const definition of definitions.nestedArray) {
+            if (definition instanceof protobufModule.Type) types[`Restaurant${definition.name}`] = definition as protobuf.Type;
+        }
+    }
     types.GlobalSceneUnlockNotify = root.lookupType('gamepb.globalscenepb.GlobalSceneUnlockNotify');
     for (const namespace of ['animalpb', 'homesteadpb', 'ranchpb', 'ranchlabpb', 'ranchdecorpb']) {
         const definitions = root.lookup(`gamepb.${namespace}`) as protobuf.Namespace;
@@ -204,6 +211,9 @@ async function loadProto(): Promise<void> {
     types.SellReply = root.lookupType('gamepb.itempb.SellReply');
     types.UseRequest = root.lookupType('gamepb.itempb.UseRequest');
     types.UseTarget = root.lookupType('gamepb.itempb.UseTarget');
+    // 官方 UseReply 的餐厅 / 外卖专属回包：摆放鲜花与卖出菜品的结果。
+    types.UseTakeoutReply = root.lookupType('gamepb.itempb.UseTakeoutReply');
+    types.RestaurantItemUseResult = root.lookupType('gamepb.restaurantpb.RestaurantItemUseResult');
     types.UseReply = root.lookupType('gamepb.itempb.UseReply');
     types.BatchUseRequest = root.lookupType('gamepb.itempb.BatchUseRequest');
     types.BatchUseReply = root.lookupType('gamepb.itempb.BatchUseReply');
@@ -248,6 +258,8 @@ async function loadProto(): Promise<void> {
     types.GetTodayClaimStatusReply = root.lookupType('gamepb.redpacketpb.GetTodayClaimStatusReply');
     types.ClaimRedPacketRequest = root.lookupType('gamepb.redpacketpb.ClaimRedPacketRequest');
     types.ClaimRedPacketReply = root.lookupType('gamepb.redpacketpb.ClaimRedPacketReply');
+    types.GetMallProfilesRequest = root.lookupType('gamepb.mallpb.GetMallProfilesRequest');
+    types.GetMallProfilesReply = root.lookupType('gamepb.mallpb.GetMallProfilesReply');
     types.GetMallListBySlotTypeRequest = root.lookupType('gamepb.mallpb.GetMallListBySlotTypeRequest');
     types.GetMallListBySlotTypeResponse = root.lookupType('gamepb.mallpb.GetMallListBySlotTypeResponse');
     types.MallGoods = root.lookupType('gamepb.mallpb.MallGoods');
@@ -393,6 +405,15 @@ async function loadProto(): Promise<void> {
     types.YshfCatalogRequest = root.lookupType('gamepb.activitypb.YshfCatalogRequest');
     types.YshfShareRequest = root.lookupType('gamepb.activitypb.YshfShareRequest');
     types.ActivityData = root.lookupType('gamepb.activitypb.ActivityData');
+    for (const name of ['TaskInfo', 'TaskTierInfo', 'ActivityBodyTask', 'TaskClaimReq', 'TaskClaimRsp', 'TaskTierClaimReq', 'TaskTierClaimRsp', 'RestaurantActivityOperateRequest']) {
+        types[name] = root.lookupType(`gamepb.activitypb.${name}`);
+    }
+    for (const name of ['GrowthFundClaimReq', 'GrowthFundClaimedTier', 'GrowthFundGroupView', 'GrowthFundGroupOfferView', 'GrowthFundPendingGift', 'GrowthFundGroupGift']) {
+        types[name] = root.lookupType(`gamepb.activitypb.${name}`);
+    }
+    for (const name of ['ShareRewardArk', 'ShareRewardArkClickParam']) {
+        types[name] = root.lookupType(`gamepb.activitypb.${name}`);
+    }
     types.ActivityOperateReply = root.lookupType('gamepb.activitypb.ActivityOperateReply');
     types.GetWeatherStatusRequest = root.lookupType('gamepb.weatherpb.GetWeatherStatusRequest');
     types.GetWeatherStatusReply = root.lookupType('gamepb.weatherpb.GetWeatherStatusReply');

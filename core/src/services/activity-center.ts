@@ -415,6 +415,7 @@ function buildActivityDirectory(windows: any[], season: any, shop: any, solarTer
             instanceId,
             startTime,
             endTime,
+            ...(window.gameSummary && { gameSummary: window.gameSummary }),
             ...(window.type && { type: window.type }),
             ...(window.rules && { rules: window.rules, rulesSource: window.rulesSource }),
             activityIds: [id],

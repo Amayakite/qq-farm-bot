@@ -16,6 +16,13 @@ const appStore = useAppStore()
 const accountStore = useAccountStore()
 const userStore = useUserStore()
 const route = useRoute()
+// 餐厅页签共享一份账号快照。切换游戏账号时重建组件，清空弹窗、报价和操作草稿。
+const viewKey = computed(() => {
+  const workspace = route.meta.gameSpace === 'restaurant' && route.meta.restaurantSection !== 'settings'
+    ? 'restaurant:' + accountStore.currentAccountId
+    : route.path
+  return [userStore.userInfo?.role, userStore.userInfo?.id || userStore.userInfo?.username, workspace].join(':')
+})
 const isDesktop = useMediaQuery('(min-width: 1024px)')
 provideAccountDialogs(() => accountStore.currentAccountId, () => userStore.userInfo?.id)
 const { sidebarOpen, activityDetailOpen } = storeToRefs(appStore)
@@ -82,8 +89,8 @@ useResizeObserver(scrollEl, measureScrollbar)
           ]"
           @scroll.passive="onPageScroll"
         >
-          <RouterView v-slot="{ Component, route: currentRoute }">
-            <div :key="`${userStore.userInfo?.id ?? ''}:${currentRoute.path}`" class="page-view min-h-0 min-w-0 w-full flex flex-1 flex-col">
+          <RouterView v-slot="{ Component }">
+            <div :key="viewKey" class="page-view min-h-0 min-w-0 w-full flex flex-1 flex-col">
               <component :is="Component" />
             </div>
           </RouterView>

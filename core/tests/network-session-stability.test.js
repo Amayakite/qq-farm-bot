@@ -49,6 +49,7 @@ function harness() {
         };
         module.exports.login = () => sendLogin(currentConnection);
         module.exports.setSender = fn => { sendMsgAsync = fn; };
+        module.exports.receive = () => handleMessage(types.GateMessage.encode({ meta: { server_seq: 10 } }).finish());
         module.exports.snapshot = () => getConnectionDiagnostics(currentConnection);
     `, sandbox, { filename });
     const api = sandbox.module.exports;
@@ -130,4 +131,23 @@ test('a failed handshake ends once and never reuses its Code', () => {
     assert.equal(disconnects[0].phase, 'connecting');
     assert.equal(h.api.getWs(), null);
     assert.equal(h.sockets.length, 1);
+});
+
+test('business replies break a silent heartbeat streak without hiding actual heartbeat failures', async () => {
+    await loadProto();
+    const h = harness();
+    h.api.connect('synthetic-code');
+    await h.api.login();
+    h.api.setSender(async () => { throw new Error('synthetic timeout'); });
+    const tick = h.tasks.get('heartbeat_interval');
+    h.advance(15000);
+    await tick(); await tick();
+    h.api.receive();
+    h.advance(31000);
+    await tick();
+    assert.equal(h.api.snapshot().heartbeatMissCount, 3);
+    assert.equal(h.api.snapshot().silentHeartbeatMisses, 1);
+    assert.ok(!h.sockets[0].terminated);
+    await tick(); await tick();
+    assert.equal(h.sockets[0].terminated, true);
 });

@@ -540,6 +540,7 @@ message InvitePhysicalShop {
 }
 
 message ActivityData {
+    ActivityBodyTask task = 124;
     InviteGiftProgress invite_gifts = 131;
     InvitePhysicalShop invite_physical_shop = 132;
     FriendRecallBody friend_recall = 109;
@@ -881,7 +882,58 @@ message QixiBridgeRewardResult {
     bool completed = 3;
 }
 
+message TaskInfo {
+    int64 task_id = 1;
+    int64 progress = 2;
+    int64 target = 3;
+    int32 status = 4;
+    repeated corepb.Item reward = 5;
+    string desc = 6;
+    int64 unlock_day = 7;
+}
+
+message TaskTierInfo {
+    int64 tier_id = 1;
+    int64 threshold = 2;
+    repeated corepb.Item reward = 3;
+    int32 status = 4;
+}
+
+message ActivityBodyTask {
+    repeated TaskInfo tasks = 1;
+    int64 tier_points = 2;
+    repeated TaskTierInfo tiers = 3;
+}
+
+message TaskClaimReq {
+    int64 task_id = 1;
+}
+
+message TaskClaimRsp {
+    repeated int64 claimed_task_ids = 1 [packed = true];
+    repeated corepb.Item awards = 2;
+}
+
+message TaskTierClaimReq {
+    int64 tier_id = 1;
+}
+
+message TaskTierClaimRsp {
+    repeated int64 claimed_tier_ids = 1 [packed = true];
+    repeated corepb.Item awards = 2;
+}
+
+message RestaurantActivityOperateRequest {
+    int64 activity_id = 1;
+    int64 operate_type = 2;
+    TaskClaimReq task_claim = 182;
+    TaskTierClaimReq task_tier_claim = 183;
+    GrowthFundClaimReq growth_fund_claim = 200;
+}
+
 message ActivityOperateReply {
+    TaskClaimRsp task_claim = 182;
+    TaskTierClaimRsp task_tier_claim = 183;
     MilkTeaCreateShopRsp milk_tea_create_shop = 158;
     MilkTeaRenameShopRsp milk_tea_rename_shop = 159;
     MilkTeaGetShopRsp milk_tea_get_shop = 160;

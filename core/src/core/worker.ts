@@ -178,6 +178,34 @@ function ranchNextRunAt(): number {
     return Math.max(state.nextCheckAt, ranchDeferredUntil, dailyStaggerUntilMs());
 }
 
+let restaurantDeferredUntil = 0;
+function restaurantNextRunAt(): number {
+    // 只需等首轮自家农场巡查结束即可运行；不死等 5–10 分钟的首轮好友巡查，
+    // restaurantHasTime 已保证不会打断正在进行或即将到期的好友任务。
+    if (!unifiedSchedulerRunning || !initialFarmCheckDone || farmTaskRunning || friendTaskRunning
+        || !getAutomation().restaurant_auto_enabled) return Infinity;
+    const nextAt = Math.max(restaurantDeferredUntil, require('../services/restaurant-automation').nextRunAt());
+    if (!Number.isFinite(nextAt)) return nextAt;
+    const now = Date.now();
+    const staggerUntil = dailyStaggerUntilMs(now);
+    if (staggerUntil > now && nextAt <= now) logDailyStaggerOnce('餐厅巡查', now);
+    return Math.max(nextAt, staggerUntil);
+}
+function restaurantHasTime(): boolean {
+    return unifiedSchedulerRunning && loginReady && !farmTaskRunning && !friendTaskRunning
+        && Date.now() < Math.min(nextFarmRunAt, nextFriendRunAt) && isGatewayHealthyForBusiness(getGatewayLoad());
+}
+function requestRestaurantTick(): void {
+    if (!loginReady || Date.now() < restaurantNextRunAt()) return;
+    if (!restaurantHasTime() || !isGatewayIdleForLowPriority(getGatewayLoad())) {
+        restaurantDeferredUntil = Date.now() + 3000;
+        return;
+    }
+    // 自动餐厅巡查是低优先级长轮次，只在网关空闲时发送；手动餐厅操作不经过这里。
+    void runWithRequestClass('background', () => require('../services/restaurant-automation').runRestaurantTick())
+        .catch((err: any) => logWarn('餐厅', err.message));
+}
+
 function wakeRanchMarketExchange({ id }: { id: 7002 | 1008 | 1007 }): void {
     if (!loginReady) return;
     const auto = getAutomation();
@@ -191,7 +219,7 @@ function onRanchMarketVisitChanged(rotation: any): void {
     if (ranchAutomation.noteMarketVisit(rotation)) scheduleUnifiedNextTick();
 }
 
-function onRanchBookReward(kind: 'normal' | 'giant', available: boolean): void {
+function onRanchBookReward(kind: 'normal' | 'giant' | 'shiny', available: boolean): void {
     if (ranchAutomation.noteBookReward(kind, available) && loginReady && getAutomation().ranch_illustrated) scheduleUnifiedNextTick();
 }
 
@@ -481,13 +509,14 @@ async function runUnifiedTick(): Promise<void> {
     const now = Date.now();
     const dueFarm = now >= nextFarmRunAt;
     const dueFriend = now >= nextFriendRunAt;
-    if (!dueFarm && !dueFriend && now < ranchNextRunAt()) return;
+    if (!dueFarm && !dueFriend && now < Math.min(ranchNextRunAt(), restaurantNextRunAt())) return;
 
     const auto = getAutomation();
     // 好友按单次访问持锁，等待间隔不阻塞后续农场巡查。
     if (dueFarm) await runExclusiveAutomationTask('farm_tick', () => runFarmTick(auto));
     if (!unifiedSchedulerRunning || !loginReady || generation !== runtimeGeneration) return;
     if (dueFriend && !friendTaskRunning) void runFriendTick(auto);
+    requestRestaurantTick();
     void runRanchRoutine(true).catch((error: any) => logWarn('牧场', `牧场例程失败：${error.message}`));
 }
 
@@ -503,6 +532,7 @@ function scheduleUnifiedNextTick(): void {
         farmTaskRunning ? Number.POSITIVE_INFINITY : (Number(nextFarmRunAt) || (now + 1000)),
         friendTaskRunning ? Number.POSITIVE_INFINITY : (Number(nextFriendRunAt) || (now + 1000)),
         ranchNextRunAt(),
+        restaurantNextRunAt(),
     );
     if (!Number.isFinite(nextAt)) return;
     const delayMs = Math.max(1000, nextAt - now); // 最低 1 秒
@@ -525,6 +555,7 @@ function startUnifiedScheduler(): void {
     initialFarmCheckDone = false;
     initialFriendCheckDone = false;
     ranchDeferredUntil = 0;
+    restaurantDeferredUntil = 0;
     businessBackoffMs.ranch = 0;
     unifiedSchedulerRunning = true;
     resetUnifiedSchedule();
@@ -532,6 +563,8 @@ function startUnifiedScheduler(): void {
 }
 
 function stopUnifiedScheduler(): void {
+    restaurantDeferredUntil = 0;
+    if (getAutomation().restaurant_auto_enabled) require('../services/restaurant-automation').resetSchedule?.();
     unifiedSchedulerRunning = false;
     farmTaskRunning = false;
     friendTaskRunning = false;
@@ -589,6 +622,8 @@ function startBusinessLoops(): void {
     startRareShopTimer();
     startYishuTimer(workerScheduler, () => loginReady);
     startSolarCalendarTimer();
+
+    startRestaurantAutomationTimer();
     syncRewardTimers();
     startTravelTimer(workerScheduler, () => loginReady);
     startCloseFriendTimer(workerScheduler, () => loginReady);
@@ -695,6 +730,15 @@ function stopSolarCalendarTimer(): void {
     workerScheduler.clear('solar_calendar_interval');
 }
 
+function startRestaurantTimer(changed = false): void {
+    const generation = runtimeGeneration;
+    require('../services/restaurant-automation').startRestaurantTimer(workerScheduler,
+        () => loginReady && generation === runtimeGeneration, scheduleUnifiedNextTick, restaurantHasTime, changed);
+}
+function startRestaurantAutomationTimer(): void {
+    startRestaurantTimer(false);
+}
+
 function startSolarCalendarTimer(): void {
     stopSolarCalendarTimer();
     if (!loginReady || !isSolarCalendarAutomationEnabled(getAutomation())) return;
@@ -788,6 +832,9 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             }
             startYishuTimer(workerScheduler, () => loginReady);
             startSolarCalendarTimer();
+            const restaurantChanged = Object.keys(nextAuto).some(key => key.startsWith('restaurant_')
+                && JSON.stringify((nextAuto as any)[key]) !== JSON.stringify((prevAuto as any)?.[key]));
+            startRestaurantTimer(restaurantChanged);
             syncRewardTimers();
             startTravelTimer(workerScheduler, () => loginReady);
             startCloseFriendTimer(workerScheduler, () => loginReady);
@@ -1167,6 +1214,33 @@ async function handleApiCall(msg: any): Promise<void> {
                     return;
                 }
                 switch (method) {
+                case 'getRestaurantState':
+                    result = await require('../services/restaurant').getRestaurantState(args[0] || 'overview');
+                    break;
+                case 'operateRestaurant':
+                    result = await require('../services/restaurant').operateRestaurant(args[0], args[1] || {});
+                    break;
+                case 'getRestaurantCareer':
+                    result = await require('../services/restaurant/state').getRestaurantCareerLive();
+                    break;
+                case 'getRestaurantBag':
+                    result = await require('../services/restaurant/state').getRestaurantBagLive();
+                    break;
+                case 'getRestaurantTasks':
+                    result = await require('../services/restaurant/state').getRestaurantTasksLive();
+                    break;
+                case 'getRestaurantAutomationReport':
+                    result = await require('../services/restaurant/auto-budget').automationReport();
+                    break;
+                case 'previewRestaurantAutomation':
+                    result = await require('../services/restaurant/auto-budget').automationPreview();
+                    break;
+                case 'reviewRestaurantAutomation':
+                    result = await require('../services/restaurant/auto-budget').automationReport(args[0]);
+                    break;
+                case 'runRestaurantAutomation':
+                    result = await require('../services/restaurant-automation').runRestaurantAutomation(args[0], args[1] || {});
+                    break;
                 case 'getRanchState':
                     // 打包版的 fork 使用 JSON IPC，会把缺省的好友 GID 编码成 null。
                     result = await require('../services/ranch').getRanchState(args[0], args[1], args[2] ?? undefined);

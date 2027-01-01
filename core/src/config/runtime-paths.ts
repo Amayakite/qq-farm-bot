@@ -48,6 +48,15 @@ function getDataFile(filename: string): string {
     return path.join(getDataDir(), filename);
 }
 
+// 按面板租户、游戏账号、创建代次和角色共同隔离授权报价、消费限额及待核对记录。
+function getRestaurantFile(kind: 'auto' | 'staff' | 'budget', gid: string): string {
+    const { FARM_OWNER_ID, FARM_ACCOUNT_ID, FARM_ACCOUNT_CREATED_AT } = process.env;
+    if (!FARM_ACCOUNT_ID || !/^[1-9]\d*$/.test(gid)) throw new Error('餐厅账号未连接');
+    const scope = JSON.stringify([FARM_OWNER_ID, FARM_ACCOUNT_ID, FARM_ACCOUNT_CREATED_AT, gid]);
+    const id = require('node:crypto').createHash('sha256').update(scope).digest('hex');
+    return getDataFile('restaurant-' + kind + '-' + id + '.json');
+}
+
 function getShareFilePath(): string {
     return getRuntimePaths().shareFilePath;
 }
@@ -59,6 +68,7 @@ module.exports = {
     getWebRootInfo,
     getDataDir,
     getDataFile,
+    getRestaurantFile,
     ensureDataDir,
     getShareFilePath,
 };

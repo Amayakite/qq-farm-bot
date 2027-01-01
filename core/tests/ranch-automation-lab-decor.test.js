@@ -187,3 +187,18 @@ test('牧场每日按等级优先抚摸、保留同级次序并过滤本账号�
     await h.routine.run();
     assert.deepEqual(h.visits, [4, 2, 3, 4, 2, 3]);
 });
+
+test('牧场图鉴周期补查包含闪耀，短时间再次巡查不重复请求，关闭时不查询', async () => {
+    const h = harness();
+    h.auto.ranch_illustrated = true;
+    const kinds = () => h.quotes.filter(q => q.action === 'claimIllustrated').map(q => q.input.kind);
+    await h.routine.run();
+    assert.deepEqual(kinds(), ['normal', 'giant', 'shiny']);
+    h.clock.now += 10 * 60_000;
+    await h.routine.run();
+    assert.equal(kinds().length, 3);
+    h.clock.now += 30 * 60_000;
+    h.auto.ranch_illustrated = false;
+    await h.routine.run();
+    assert.equal(kinds().length, 3);
+});

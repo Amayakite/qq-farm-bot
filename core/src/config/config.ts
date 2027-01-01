@@ -51,10 +51,10 @@ interface RuntimeConfig extends SystemConfig {
 
 // clientVersion 由 CONFIG.clientVersion 动态获取，不写死在预设中
 // Keep QQ and WeChat release timestamps independent so newer operator overrides survive.
-const DEFAULT_CLIENT_VERSION = '1.19.0.2_20261228';
-const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1798397400000;
-const DEFAULT_WX_CLIENT_VERSION = '1.19.0.2_20261228';
-const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1798397400000;
+const DEFAULT_CLIENT_VERSION = '1.19.0.10_20261228';
+const DEFAULT_CLIENT_VERSION_UPDATED_AT = 1798703206000;
+const DEFAULT_WX_CLIENT_VERSION = '1.19.0.10_20261228';
+const DEFAULT_WX_CLIENT_VERSION_UPDATED_AT = 1798703206000;
 const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
 
 function resolveClientVersion(savedVersion: unknown, savedUpdatedAt: unknown, platform = 'qq'): { clientVersion: string; clientVersionUpdatedAt: number } {
@@ -65,7 +65,7 @@ function resolveClientVersion(savedVersion: unknown, savedUpdatedAt: unknown, pl
     const updatedAt = Number(savedUpdatedAt);
     // 上一版发布后手工保存的独立版本仍有效；旧包自带的版本随本次发布升级。
     const previousOverride = updatedAt > 1797156300000 && updatedAt < defaultUpdatedAt
-        && version !== '1.18.1.20_20261210' && version !== defaultVersion;
+        && !['1.18.1.20_20261210', '1.19.0.2_20261228'].includes(version) && version !== defaultVersion;
     if (version && Number.isFinite(updatedAt) && (updatedAt > defaultUpdatedAt || previousOverride)) {
         return { clientVersion: version, clientVersionUpdatedAt: updatedAt };
     }
